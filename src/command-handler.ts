@@ -4,6 +4,7 @@
 import type { Firestore } from 'firebase-admin/firestore';
 import type { DotaClient } from './dota-client.js';
 import type { EventBridge } from './event-emitter.js';
+import { DEFAULT_INHOUSE_SETTINGS, normalizeInhouseSettings } from './inhouse-support.js';
 import { logger } from './logger.js';
 
 interface BotCommand {
@@ -143,21 +144,24 @@ export class CommandHandler {
   private async executeCommand(
     command: BotCommand
   ): Promise<Record<string, unknown> | null> {
+    const inhouseSettings = normalizeInhouseSettings(command.settings as Record<string, unknown> | undefined);
+
     switch (command.type) {
       case 'create_lobby': {
         const settings = command.settings as Record<string, unknown>;
+        this.eventBridge?.applyInhouseSettings(settings);
         await this.dotaClient.createLobby({
           name: command.lobbyName as string,
           password: command.lobbyPassword as string,
-          gameMode: (settings.gameMode as number) || 2,
-          serverRegion: (settings.serverRegion as number) || 8,
+          gameMode: inhouseSettings.gameMode ?? (settings.gameMode as number) || 2,
+          serverRegion: inhouseSettings.serverRegion ?? (settings.serverRegion as number) || 8,
           visibility: (settings.visibility as number) || 2,
-          dotaTvDelay: (settings.dotaTvDelay as number) || 120,
+          dotaTvDelay: inhouseSettings.dotaTvDelay ?? (settings.dotaTvDelay as number) || 120,
           // Session-level seriesType (from match format) overrides global lobby config
           seriesType: (command.seriesTypeOverride as number) ?? (settings.seriesType as number) ?? 0,
           radiantSeriesWins: command.radiantSeriesWins as number | undefined,
           direSeriesWins: command.direSeriesWins as number | undefined,
-          leagueId: settings.leagueId as number | undefined,
+          leagueId: inhouseSettings.leagueId ?? (settings.leagueId as number | undefined),
           cheatsEnabled: (settings.cheatsEnabled as boolean) || false,
           fillWithBots: (settings.fillWithBots as boolean) || false,
           allowSpectators: (settings.allowSpectators as boolean) ?? true,
@@ -242,6 +246,61 @@ export class CommandHandler {
       case 'send_chat': {
         await this.dotaClient.sendChatMessage(command.message as string);
         return { messageSent: true };
+      }
+
+      case 'publish_lobby': {
+        this.eventBridge?.applyInhouseSettings({
+          ...inhouseSettings,
+          published: true,
+        });
+        await this.emitEvent({
+          type: 'lobby_published',
+          sessionId: command.sessionId as string,
+          published: true,
+          mode: inhouseSettings.mode,
+          settings: inhouseSettings,
+          timestamp: new Date().toISOString(),
+        });
+        return { published: true, settings: inhouseSettings };
+      }
+
+      case 'lock_lobby': {
+        this.eventBridge?.applyInhouseSettings({
+          ...inhouseSettings,
+          locked: true,
+        });
+        await this.emitEvent({
+          type: 'lobby_locked',
+          sessionId: command.sessionId as string,
+          locked: true,
+          mode: inhouseSettings.mode,
+          timestamp: new Date().toISOString(),
+        });
+        return { locked: true };
+      }
+
+      case 'unlock_lobby': {
+        this.eventBridge?.applyInhouseSettings({
+          ...inhouseSettings,
+          locked: false,
+        });
+        await this.emitEvent({
+          type: 'lobby_unlocked',
+          sessionId: command.sessionId as string,
+          locked: false,
+          mode: inhouseSettings.mode,
+          timestamp: new Date().toISOString(),
+        });
+        return { locked: false };
+      }
+
+      case 'get_inhouse_status': {
+        return {
+          mode: inhouseSettings.mode ?? DEFAULT_INHOUSE_SETTINGS.mode,
+          published: inhouseSettings.published ?? DEFAULT_INHOUSE_SETTINGS.published,
+          locked: inhouseSettings.locked ?? DEFAULT_INHOUSE_SETTINGS.locked,
+          settings: inhouseSettings,
+        };
       }
 
       case 'kick_player': {

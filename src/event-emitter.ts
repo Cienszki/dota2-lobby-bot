@@ -3,6 +3,7 @@
 
 import type { Firestore } from 'firebase-admin/firestore';
 import type { DotaClient, LobbyPlayerInfo, LobbyChatMessage, TeamSlotValidation } from './dota-client.js';
+import { DEFAULT_INHOUSE_SETTINGS, normalizeInhouseSettings } from './inhouse-support.js';
 import { LateTimer, type LateTimerConfig } from './late-timer.js';
 import { logger } from './logger.js';
 
@@ -24,6 +25,7 @@ export class EventBridge {
   private slotsReadyEmitted = false;
   private customCommands: CustomBotCommand[] = [];
   private lateTimer: LateTimer | null = null;
+  private currentInhouseSettings = DEFAULT_INHOUSE_SETTINGS;
 
   constructor(
     private db: Firestore,
@@ -35,6 +37,11 @@ export class EventBridge {
   /** Replace the active custom command list (called after invite_players). */
   setCustomCommands(cmds: CustomBotCommand[]): void {
     this.customCommands = cmds;
+  }
+
+  /** Apply inhouse mode/runtime state for the active lobby session. */
+  applyInhouseSettings(settings: Record<string, unknown>): void {
+    this.currentInhouseSettings = normalizeInhouseSettings(settings);
   }
 
   /** Create and start a LateTimer for the current session. */
@@ -179,6 +186,7 @@ export class EventBridge {
     this.previousPlayers.clear();
     this.gameDetected = false;
     this.slotsReadyEmitted = false;
+    this.currentInhouseSettings = DEFAULT_INHOUSE_SETTINGS;
   }
 
   /**
@@ -192,6 +200,7 @@ export class EventBridge {
     this.previousPlayers.clear();
     this.gameDetected = false;
     this.slotsReadyEmitted = false;
+    this.currentInhouseSettings = DEFAULT_INHOUSE_SETTINGS;
   }
 
   // ─── Event Handlers ────────────────────────────────────────────────
@@ -257,7 +266,15 @@ export class EventBridge {
       team: p.team,
     })));
 
-    // Emit full lobby state update
+    const inhouseState = {
+      mode: this.currentInhouseSettings.mode,
+      published: this.currentInhouseSettings.published,
+      locked: this.currentInhouseSettings.locked,
+      reservationTtlSeconds: this.currentInhouseSettings.reservationTtlSeconds,
+      idleLobbyExpiryMinutes: this.currentInhouseSettings.idleLobbyExpiryMinutes,
+    };
+
+    // Full lobby state update
     await this.emitEvent({
       type: 'lobby_state_update',
       sessionId: this.currentSessionId,
@@ -269,6 +286,7 @@ export class EventBridge {
       radiantTeamName: data.radiantTeamName,
       direTeamName: data.direTeamName,
       slotValidation: data.slotValidation ?? null,
+      inhouseState,
       timestamp: new Date().toISOString(),
     });
 
