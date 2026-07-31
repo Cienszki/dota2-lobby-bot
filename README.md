@@ -26,12 +26,15 @@ lobby.
 
 ## Inhouse documentation
 
+- [`docs/website-integration.md`](docs/website-integration.md) — **start here if
+  you're building the website.** Full spec: invariants, auth, every surface,
+  the admin panel, deployment, build order
 - [`docs/inhouse-data-model.md`](docs/inhouse-data-model.md) — Firestore
   collections, required composite indexes, Steam account leasing
 - [`docs/worker-api.md`](docs/worker-api.md) — command and event contract, chat
-  commands, slot accounting
-- [`docs/admin-panel-notes.md`](docs/admin-panel-notes.md) — what the website's
-  admin panel must provide, and what is blocked until it does
+  commands, slot accounting, match lifecycle signals
+- [`docs/admin-panel-notes.md`](docs/admin-panel-notes.md) — condensed handover
+  for the admin panel specifically
 
 ### Running the Discord gateway
 

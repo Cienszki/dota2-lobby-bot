@@ -15,7 +15,10 @@
       "Bash(sysctl -n hw.optional.arm64)",
       "Bash(sysctl -n machdep.cpu.brand_string)",
       "Bash(git check-ignore *)",
-      "Bash(git commit -q -m 'fix\\(inhouse\\): use the GC lobby teardown as the match-end signal *)"
+      "Bash(git commit -q -m 'fix\\(inhouse\\): use the GC lobby teardown as the match-end signal *)",
+      "Bash(sed -n '/export const COLLECTIONS/,/} as const;/p' src/inhouse/store.ts)",
+      "Bash(sed -n '/const game: InhouseGame = {/,/};/p' src/inhouse/store.ts)",
+      "Bash(git commit -q -m 'docs: website integration guide *)"
     ]
   }
 }
