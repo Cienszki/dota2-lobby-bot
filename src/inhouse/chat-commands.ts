@@ -14,7 +14,7 @@
 // token. Anything that isn't a known command is ignored silently — players talk
 // to each other in here.
 
-import { CHANGEABLE_SETTINGS, InhouseStore, LOBBY_CAPACITY, formatSettings, logger, parseSettingCommand, shuffle } from '@dota2inhouse/core';
+import { CHANGEABLE_SETTINGS, InhouseStore, LOBBY_CAPACITY, formatSettings, logger, parseSettingCommand } from '@dota2inhouse/core';
 import type { CommandTier, InhouseGame, ResolvedSettings, SlotCounts } from '@dota2inhouse/core';
 import { captains, coin, formatRecord, roll, wisdom, type CommunityRecord } from './fun.js';
 // ─── Context and hooks ───────────────────────────────────────────────────────
@@ -48,9 +48,6 @@ export interface CommandHooks {
   cancelCountdown: () => boolean;
   /** True while a countdown is in flight. */
   countdownRunning: () => boolean;
-
-  /** Move players onto the given sides in the Dota lobby. */
-  applyTeams: (radiant: string[], dire: string[]) => Promise<void>;
 
   /** Persist a settings patch and re-apply it to the live lobby. */
   applySettings: (patch: Partial<ResolvedSettings>) => Promise<void>;
@@ -154,10 +151,6 @@ export class LobbyCommandRouter {
   /** Rate limiter for the noisier fun commands, which get a tighter budget. */
   private funLimiter = new RateLimiter(3, 60_000);
   private commands = new Map<string, CommandSpec>();
-  /** Each player gets exactly one shuffle reroll per game (§10). */
-  private rerollsUsed = new Set<string>();
-  /** How many shuffles have run this game, so the reply can mention the reroll. */
-  private shuffleCount = 0;
 
   constructor(
     private store: InhouseStore,
@@ -170,8 +163,6 @@ export class LobbyCommandRouter {
   reset(): void {
     this.limiter.reset();
     this.funLimiter.reset();
-    this.rerollsUsed.clear();
-    this.shuffleCount = 0;
   }
 
   /**
@@ -239,7 +230,6 @@ export class LobbyCommandRouter {
     this.add('status', { tier: 'everyone', help: '!status', handler: (c) => this.status(c) });
     this.add('start', { tier: 'everyone', help: '!start', handler: (c) => this.start(c) });
     this.add('cancel', { tier: 'everyone', help: '!cancel', handler: (c) => this.cancel(c) });
-    this.add('shuffle', { tier: 'everyone', help: '!shuffle', handler: (c) => this.doShuffle(c) });
     this.add('link', { tier: 'everyone', help: '!link', handler: (c) => this.link(c) });
     this.add('stats', { tier: 'everyone', help: '!stats', handler: (c) => this.stats(c) });
     this.add('report', { tier: 'everyone', help: '!report <name>', handler: (c) => this.report(c) });
@@ -307,14 +297,14 @@ export class LobbyCommandRouter {
       }
     }
 
-    // Lopsided seating: say so and offer !shuffle rather than silently dragging
-    // players across teams. Being moved away from your friend by a bot with no
-    // explanation is a small, memorable annoyance (§7.2).
+    // Players seat themselves. The bot deliberately does not assign teams: it
+    // has no fairness rating and no opinion about who should play with whom,
+    // and the Game Coordinator gives no way to seat another player anyway.
     const balanced = slots.radiant.length === 5 && slots.dire.length === 5;
     if (!wantsForce && !balanced) {
       await this.hooks.reply(
         `Teams are ${slots.radiant.length}-${slots.dire.length} ` +
-          `(${slots.unassigned.length} unassigned). Move yourselves, or !shuffle.`
+          `(${slots.unassigned.length} unassigned). Pick your sides, then !start.`
       );
       return;
     }
@@ -325,37 +315,6 @@ export class LobbyCommandRouter {
   private async cancel(ctx: CommandContext): Promise<void> {
     const stopped = this.hooks.cancelCountdown();
     if (stopped) await this.hooks.reply(`Start aborted by ${ctx.playerName}.`);
-  }
-
-  private async doShuffle(ctx: CommandContext): Promise<void> {
-    const slots = await this.store.getSlots(ctx.game.id);
-    if (slots.inLobby.length < 2) {
-      await this.hooks.reply('Not enough players to shuffle.');
-      return;
-    }
-
-    // The reroll matters: it converts "these teams are unfair" from a grievance
-    // into a button. One per player per game.
-    if (this.shuffleCount > 0) {
-      if (this.rerollsUsed.has(ctx.steamId32)) {
-        await this.hooks.reply(`${ctx.playerName}, you have already used your reroll.`);
-        return;
-      }
-      this.rerollsUsed.add(ctx.steamId32);
-    }
-
-    const ratings = await this.store.getBalanceRatings(slots.inLobby);
-    const result = shuffle(slots.inLobby, ratings);
-    await this.hooks.applyTeams(result.radiant, result.dire);
-    this.shuffleCount++;
-
-    // Never mentions balance, fairness, or a score — that framing is what turns
-    // a shuffle into a ladder conversation (§10).
-    await this.hooks.reply(
-      this.shuffleCount === 1
-        ? 'Teams shuffled. Anyone unhappy gets one !shuffle reroll.'
-        : 'Teams shuffled again.'
-    );
   }
 
   private async link(ctx: CommandContext): Promise<void> {
@@ -408,7 +367,7 @@ export class LobbyCommandRouter {
 
     // Genuinely short. The full list lives on the website.
     const isHost = ctx.game.initiatorSteamId32 === ctx.steamId32;
-    const base = '!status !start !shuffle !stats !link !report';
+    const base = '!status !start !stats !link !report';
     await this.hooks.reply(isHost ? `${base} · host: !publish !settings !lock !host` : base);
   }
 
@@ -542,7 +501,7 @@ export function formatStatus(slots: SlotCounts, game: InhouseGame): string {
     const seating =
       slots.radiant.length === 5 && slots.dire.length === 5
         ? 'teams are set — !start'
-        : `teams ${slots.radiant.length}-${slots.dire.length} — move or !shuffle`;
+        : `teams ${slots.radiant.length}-${slots.dire.length} — pick your sides`;
     return `${present}/${LOBBY_CAPACITY} — ${seating}`;
   }
 

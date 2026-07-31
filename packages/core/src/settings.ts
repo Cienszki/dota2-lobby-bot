@@ -134,7 +134,6 @@ export const DEFAULT_SETTINGS: ResolvedSettings = {
   autoPublishNudgeMinutes: 20,
   publishGateGames: 3,
   publishesPerDay: 0,
-  teamSelection: 'auto_shuffle',
   startCountdownSeconds: 30,
   banLadderDays: [7, 30, 0], // 0 = permanent
   newcomerReservedSlots: 2,
@@ -152,7 +151,6 @@ export const TOURNAMENT_SETTINGS: ResolvedSettings = {
   locked: false,
   reservationTtlSeconds: 0,
   autoPublishNudgeMinutes: 0,
-  teamSelection: 'manual',
 };
 
 function baselineFor(mode: InhouseMode): ResolvedSettings {
@@ -247,7 +245,6 @@ export function resolveSettings(
     autoPublishNudgeMinutes: num(merged.autoPublishNudgeMinutes, base.autoPublishNudgeMinutes),
     publishGateGames: num(merged.publishGateGames, base.publishGateGames),
     publishesPerDay: num(merged.publishesPerDay, base.publishesPerDay),
-    teamSelection: str(merged.teamSelection, ['auto_shuffle', 'manual'] as const, base.teamSelection),
     startCountdownSeconds: num(merged.startCountdownSeconds, base.startCountdownSeconds),
     banLadderDays: numArray(merged.banLadderDays, base.banLadderDays),
     newcomerReservedSlots: num(merged.newcomerReservedSlots, base.newcomerReservedSlots),

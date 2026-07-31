@@ -26,7 +26,6 @@ import type {
 } from 'firebase-admin/firestore';
 import type {
   AttendanceRecord,
-  BalanceRating,
   BanStatus,
   GameState,
   InhouseGame,
@@ -52,7 +51,6 @@ export const COLLECTIONS = {
   moderation: 'inhouseModeration',
   bans: 'inhouseBans',
   attendance: 'inhouseAttendance',
-  balance: 'inhouseBalance',
   linkCodes: 'inhouseLinkCodes',
   readyPool: 'inhouseReadyPool',
   config: 'inhouseConfig',
@@ -295,11 +293,14 @@ export class InhouseStore {
   }
 
   /**
-   * Games visible on public surfaces.
+   * Games currently recruiting that the public may see.
    *
-   * "Is this published?" is an authorization boundary (§12): this is the ONLY
-   * listing helper that public read paths may use. Anything that lists games
-   * without the `published == true` filter breaks the §5 privacy rule.
+   * Publishing is what decides who learns about a game *while it is filling* —
+   * an unpublished lobby lets the host choose who to tell first. So this is the
+   * only listing helper a public "games filling now" surface may use, and it
+   * always carries the `published == true` filter.
+   *
+   * A finished game is a different matter: see `listRecentFinishedGames`.
    */
   async listPublishedOpenGames(): Promise<InhouseGame[]> {
     const snap = await this.db
@@ -308,6 +309,37 @@ export class InhouseStore {
       .where('state', 'in', ['open', 'ready'])
       .get();
     return snap.docs.map((d) => d.data() as InhouseGame);
+  }
+
+  /**
+   * Finished games, published or not.
+   *
+   * Deliberately unfiltered by `published`. Keeping a lobby quiet is about
+   * controlling who gets told while there are still slots to fill; once the
+   * match has been played that no longer applies, and showing it is how a
+   * visitor can tell the community is alive and playing.
+   *
+   * Only `finished` qualifies — not `cancelled`, `expired` or `abandoned`.
+   * A game that never played says nothing good and still leaks that it existed.
+   */
+  async listRecentFinishedGames(limit = 20): Promise<InhouseGame[]> {
+    const snap = await this.db
+      .collection(COLLECTIONS.games)
+      .where('state', '==', 'finished')
+      .orderBy('endedAt', 'desc')
+      .limit(limit)
+      .get();
+    return snap.docs.map((d) => d.data() as InhouseGame);
+  }
+
+  /**
+   * Whether a game may be shown on a public surface at all.
+   *
+   * The single predicate every public read path should use, so the rule lives
+   * in one place: visible once published, or once actually played.
+   */
+  static isPubliclyVisible(game: Pick<InhouseGame, 'published' | 'state'>): boolean {
+    return game.published || game.state === 'finished';
   }
 
   /** The game a given bot account is currently executing, if any. */
@@ -943,41 +975,6 @@ export class InhouseStore {
       .limit(1)
       .get();
     return !snap.empty;
-  }
-
-  // ─── Balance rating (§10) ──────────────────────────────────────────────────
-  //
-  // Hidden. Read only by the shuffle algorithm. There is deliberately no method
-  // here that lists ratings or ranks players — adding one is how this becomes a
-  // ladder within a week.
-
-  /** Full rating records, including the games-rated count used for damping. */
-  async getBalanceRecords(steamId32s: string[]): Promise<Map<string, BalanceRating>> {
-    const out = new Map<string, BalanceRating>();
-    if (!steamId32s.length) return out;
-
-    const refs = steamId32s.map((id) => this.db.collection(COLLECTIONS.balance).doc(id));
-    const snaps = await this.db.getAll(...refs);
-    for (const snap of snaps) {
-      if (!snap.exists) continue;
-      const record = snap.data() as BalanceRating;
-      out.set(record.steamId32, record);
-    }
-    return out;
-  }
-
-  async getBalanceRatings(steamId32s: string[]): Promise<Map<string, number>> {
-    const records = await this.getBalanceRecords(steamId32s);
-    const out = new Map<string, number>();
-    for (const [id, record] of records) out.set(id, record.rating);
-    return out;
-  }
-
-  async updateBalanceRating(steamId32: string, rating: number, gamesRated: number): Promise<void> {
-    await this.db
-      .collection(COLLECTIONS.balance)
-      .doc(steamId32)
-      .set({ steamId32, rating, gamesRated, updatedAt: now() }, { merge: true });
   }
 
   // ─── Link codes (§3) ───────────────────────────────────────────────────────

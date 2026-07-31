@@ -96,11 +96,11 @@ match pages.
 
 ## Two rules the exports don't enforce
 
-**Never expose the balance rating.** `shuffle` and `applyMatchResult` are
-exported because the bot needs them, but the rating itself must never reach a
-user-facing surface — not the player, not admins, not an API response, not a
-sorted column. Visible anywhere, it becomes a ladder within a week. There is
-deliberately no method that lists or ranks ratings; don't add one.
+**There is no player rating, and there must not be one.** Teams are decided in
+Dota — players seat themselves, or Immortal Draft picks captains who draft. This
+package has no skill score, no fairness rating, no team balancer. An earlier
+revision had all three; they were removed. Don't reintroduce them, including as
+a "hidden" or "matchmaking-only" number.
 
 **Rank participation, never performance.** No MMR, no win-rate boards, no
 KDA/GPM/damage rankings on any page, ever. `InhousePlayer` carries only

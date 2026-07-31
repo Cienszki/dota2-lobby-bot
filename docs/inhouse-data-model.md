@@ -20,7 +20,7 @@ a lobby.
 ### `inhouseGames/{gameId}`
 
 The spine. One document per game, matching `InhouseGame` in
-[`src/inhouse/types.ts`](../src/inhouse/types.ts).
+[`packages/core/src/types.ts`](../packages/core/src/types.ts).
 
 Notable fields:
 
@@ -36,9 +36,12 @@ Notable fields:
 - `settings` — the fully resolved settings for this game, frozen at creation and
   mutated only by initiator chat commands.
 
-**`published` is an authorization boundary, not a UI state.** Every read path
-checks it. The only listing helper that public surfaces may use is
-`InhouseStore.listPublishedOpenGames()`.
+**Public visibility is `published === true || state === 'finished'`.** Publishing
+decides who hears about a game *while it is filling*; once it has been played it
+is public either way, so visitors can see the community is active. Use
+`InhouseStore.isPubliclyVisible(game)` rather than retyping the condition, and
+`listPublishedOpenGames()` / `listRecentFinishedGames()` for the two listings —
+they are not interchangeable.
 
 #### Sub-collections
 
@@ -75,14 +78,12 @@ The ledger. **Derived from the match, not from signups** — signing up isn't
 playing, and the whole social layer rests on this being true. The composite key
 makes ingestion idempotent, so a retried job can't double-count anyone.
 
-### `inhouseBalance/{steamId32}`
+### No player-rating collection
 
-Hidden balance rating. **Exposed to nobody** — not the player, not admins, not
-the API, not a debug command. Sole consumer is `shuffle()` in
-[`balance.ts`](../src/inhouse/balance.ts).
-
-There is deliberately no store method that lists or ranks ratings. Adding one is
-how this becomes a ladder within a week.
+There is deliberately **no** skill or fairness rating anywhere in this schema.
+Teams are decided in Dota — players seat themselves, or Immortal Draft picks
+captains who draft. An earlier revision had an `inhouseBalance` collection and a
+`!shuffle` command; both were removed. Don't reintroduce them.
 
 ### Configuration documents
 

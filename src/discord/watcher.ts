@@ -16,7 +16,6 @@
 // one edit, not ten.
 
 import type { Firestore } from 'firebase-admin/firestore';
-import { EmbedBuilder } from 'discord.js';
 import type { GameService } from './game-service.js';
 import type { SurfaceManager } from './surfaces.js';
 import type { DiscordModeration } from './moderation.js';
@@ -168,7 +167,7 @@ export class InhouseWatcher {
         return this.onBanCreated(String(event.moderationId ?? ''));
 
       case 'inhouse_match_finished':
-        return this.onMatchFinished(gameId, event);
+        return this.onMatchFinished(gameId);
 
       case 'inhouse_host_transferred':
         // The panel belongs to the new host now, so the old message is stale.
@@ -253,27 +252,20 @@ export class InhouseWatcher {
    * Post the recap. These pages are the artefacts members paste into other Dota
    * communities, which makes them the cheapest marketing available (§8).
    */
-  private async onMatchFinished(gameId: string, event: Record<string, unknown>): Promise<void> {
-    const game = await this.games.data.getGame(gameId);
-    if (!game) return;
-
+  /**
+   * The match is over and the result is in.
+   *
+   * `finalize` re-renders the card into its finished state, showing the result
+   * and the silly awards. For a game that was never published this *creates*
+   * the card for the first time — a finished game is public regardless of
+   * whether it was ever opened up, because that is how a visitor can tell the
+   * community is playing.
+   *
+   * No separate recap message: the card carries it. Posting both left the
+   * channel with a duplicate of every finished game.
+   */
+  private async onMatchFinished(gameId: string): Promise<void> {
     await this.surfaces.finalize(gameId);
-    if (!game.published) return;
-
-    const awards = (event.awards ?? []) as Array<{ text: string }>;
-    const duration = Math.round(Number(event.durationSeconds ?? 0) / 60);
-
-    const embed = new EmbedBuilder()
-      .setColor(0x99aab5)
-      .setTitle(`${game.initiatorName}'s inhouse — ${event.radiantWin ? 'Radiant' : 'Dire'} win`)
-      .setURL(`${this.games.site}/games/${game.id}`)
-      .setDescription(`${duration} min`);
-
-    if (awards.length) {
-      embed.addFields({ name: '​', value: awards.map((a) => a.text).join('\n') });
-    }
-
-    await this.surfaces.notifyLobbies({ embeds: [embed] });
   }
 
   private async onGameExpired(gameId: string, idleMinutes: number): Promise<void> {

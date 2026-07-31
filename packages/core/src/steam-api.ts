@@ -9,7 +9,7 @@
 // So the two sources have different jobs:
 //
 //   Steam Web API  → winner, duration, roster, heroes. Needed immediately, to
-//                    write the attendance ledger and update the balance rating.
+//                    write the attendance ledger and the player counters.
 //   OpenDota       → courier deaths, time spent dead, tangos bought. Only
 //                    available after the replay parses, and only used for the
 //                    silly awards, which nobody is waiting on.

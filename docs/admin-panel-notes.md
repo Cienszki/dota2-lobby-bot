@@ -19,12 +19,12 @@ wizard have exactly one field.
 
 | Field | Default | Notes |
 |---|---|---|
-| `gameMode` | `22` (All Pick) | See `GAME_MODES` in `src/inhouse/settings.ts`. The modern client's "All Pick" is `ALL_DRAFT` (22), not legacy `AP` (1). |
+| `gameMode` | `22` (All Pick) | See `GAME_MODES` in `packages/core/src/settings.ts`. The modern client's "All Pick" is `ALL_DRAFT` (22), not legacy `AP` (1). |
 | `serverRegion` | `8` (EU East / Stockholm) | |
 | `dotaTvDelay` | `120` | Only 10 / 120 / 300 / 900 are valid. |
 | `leagueId` | `0` | **Must be set.** See §3 below. |
 | `selectionPriorityRules` | `1` | 1 = coin flip, 0 = manual. |
-| `immortalDraft` | `false` | |
+| `immortalDraft` | `false` | **Currently a no-op** — the bundled GC schema has no field for it, so it never reaches the lobby. Players seat themselves. |
 | `cheatsEnabled` / `fillWithBots` | `false` | |
 | `allowSpectators` | `true` | |
 | `visibility` | `2` (unlisted) | |
@@ -33,7 +33,6 @@ wizard have exactly one field.
 | `autoPublishNudgeMinutes` | `20` | |
 | `publishGateGames` | `3` | Games required before a player may publish. |
 | `publishesPerDay` | `0` (unlimited) | |
-| `teamSelection` | `auto_shuffle` | |
 | `startCountdownSeconds` | `30` | |
 | `banLadderDays` | `[7, 30, 0]` | `0` = permanent. Walked by prior ban count. |
 | `newcomerReservedSlots` | `2` | |
@@ -158,8 +157,8 @@ Read-only. **Hard rules the panel must not break:**
 - No KDA/GPM/damage rankings anywhere, on any page, ever. Not even "for fun" —
   the ordering *is* the message. This will feel wasteful, because OpenDota hands
   you every one of those numbers on a plate.
-- The hidden balance rating in `inhouseBalance` must not be rendered, exported,
-  or exposed through any API. It exists solely as an input to `!shuffle`.
+- There is no player rating of any kind, hidden or otherwise, and none may be
+  added. Teams are decided in Dota, not by this system.
 - Unpublished games count toward aggregate totals but never appear as itemised
   history, and there is no "recent teammates" panel.
 
@@ -173,7 +172,6 @@ runs**, but the match is not publicly retrievable, so:
 - the attendance ledger stays empty,
 - match pages have no rosters,
 - silly awards never generate,
-- the hidden balance rating never updates,
 - retroactive credit on linking finds nothing.
 
 In other words, everything downstream of the match quietly does nothing. The
@@ -217,5 +215,5 @@ To be explicit, so nobody builds these twice:
   `!delay`, `!immortal`, `!firstpick`).
 - Publishing — available from the host panel button, `!publish`, and the website.
 - Starting a match — `!start` from any of the ten players, or the host panel.
-- Team balancing — `!shuffle` with one reroll per player.
+- Team selection — players seat themselves in the lobby.
 - Kicking — `!kick` for admins in-lobby; ban enforcement is automatic.

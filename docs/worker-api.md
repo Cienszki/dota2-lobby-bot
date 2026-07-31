@@ -130,66 +130,48 @@ commands.
 
 | Tier | Commands |
 |---|---|
-| Everyone | `!status` `!start` `!cancel` `!shuffle` `!link` `!stats` `!report` `!help` `!roll` `!coin` `!captains` `!wisdom` `!record` `!lastgame` |
+| Everyone | `!status` `!start` `!cancel` `!link` `!stats` `!report` `!help` `!roll` `!coin` `!captains` `!wisdom` `!record` `!lastgame` |
 | Initiator | `!publish` `!settings` `!lock` `!unlock` `!host` `!mode` `!region` `!delay` `!immortal` `!firstpick` |
 | Admin | `!kick` `!ban` `!start force` |
 
 Admin commands are absent from `!help` output, and a non-admin who guesses one
 gets silence rather than a permission error.
 
-### The `!shuffle` limitation
+### Team selection
 
-The Dota GC provides **no way to seat another player**. `joinPracticeLobbyTeam`
-only works on yourself; `practiceLobbyKickFromTeam` can move someone *out* of a
-team into the unassigned pool, and that is all.
+The bot does **not** assign teams. It has no skill rating, no fairness score and
+no shuffle — teams are decided in Dota.
 
-So `!shuffle` announces the split in chat and clears anyone sitting on the wrong
-side, leaving them to take their assigned seat. Players already on the correct
-side are left alone. The chat wording asks rather than tells, because the bot
-genuinely cannot move anyone.
+Two reasons, and either alone would be sufficient:
 
----
+1. **By design.** Any number describing how good a player is eventually becomes
+   a ladder, which is what this community is built to avoid.
+2. **By protocol.** The Game Coordinator provides no way to seat another player.
+   `joinPracticeLobbyTeam` only works on yourself, and
+   `practiceLobbyKickFromTeam` can only move someone *out* of a team.
 
-## Match lifecycle signals
+So players pick their own sides in the lobby, and `!start` requires a 5/5 split
+before it will launch (`!start force` bypasses it, admins only).
 
-All three come from the Game Coordinator, not from polling.
+**Immortal Draft is the intended mechanism and is not wired up.**
+`settings.immortalDraft` is stored, shown by `!settings` and settable with
+`!immortal on`, but it never reaches the GC: the protobuf schema bundled with
+`dota2@6.2.0` has no field for it. Verified — no `immortal` anywhere in the
+shipped `.proto` files, and `CMsgPracticeLobbySetDetails` has no matching field.
+Enabling it requires an updated schema and verification against a live GC.
 
-| Signal | GC source | Meaning |
-|---|---|---|
-| **Match started** | `CSODOTALobby.match_id` becomes non-zero on a lobby update | The match launched. `DotaClient` emits `matchIdAssigned`. |
-| *(fallback)* | `sourceTVGamesData` carries a match ID | Covers a lobby that launched without reporting a match ID. Both routes are one-shot through the same handler, so whichever wins the race fires the downstream effects exactly once. |
-| **Match ended** | `practiceLobbyCleared` **with** a match ID | The game server finished and the GC tore the lobby down. This is the signal the tournament flow has always used to close out a game and open the next in a series. |
-| **Lobby destroyed, nothing played** | `practiceLobbyCleared` **without** a match ID | Bot kicked, host cancelled, or timed out before launch. Must not be mistaken for a finished game. |
+### A related trap: silently dropped lobby options
 
-`DotaClient` retains the match ID until the lobby clears, so `lobbyCleared`
-reports *which* match ended rather than just that something did.
+node-dota2 filters lobby options through a hard-coded whitelist
+(`Dota2._lobbyOptions`) and **silently discards anything absent from it** — no
+error, no warning. Several fields that exist in `CMsgPracticeLobbySetDetails`
+are missing from that whitelist and must be patched in at startup, which
+`dota-client.ts` now does for `selection_priority_rules`, `visibility`,
+`intro_mode` and `lan`.
 
-### Consequence for `game_ended` (tournament flow)
-
-`game_ended` previously always sent `dotaMatchId: 0`, leaving the orchestrator to
-resolve the match itself. It now carries the real ID from the GC. The field and
-its meaning are unchanged — it is simply populated. `radiantWin` and `duration`
-are still placeholders, resolved by the orchestrator.
-
-## Result ingestion (inhouse)
-
-Two sources, different jobs:
-
-| Source | Provides | Latency | Required? |
-|---|---|---|---|
-| **Steam Web API** `GetMatchDetails` | winner, duration, roster, heroes, `leaver_status` | seconds to ~2 min after match end | **Yes.** Writes the attendance ledger, player counters and balance rating. |
-| **OpenDota** | couriers lost, time spent dead, tangos bought | minutes to hours, sometimes never | No. Silly awards only. |
-
-Ingestion starts when the lobby clears. The Steam API path completes and the
-game is `finished`; the OpenDota award backfill is detached and folds `awards`
-into the game document whenever it turns up.
-
-`STEAM_API_KEY` is therefore **required** for inhouses. Without it a finished
-match cannot be resolved and the ledger stays empty. A missing OpenDota key
-costs you a few jokes on the recap.
-
-Ingestion is idempotent: the ledger is keyed `(gameId, steamId32)` and a
-pre-check short-circuits a completed run, so a retry can't double-count anyone.
+`visibility` was being dropped before this was found, meaning every lobby was
+created public rather than unlisted. If you add a lobby option and it appears to
+do nothing, check the whitelist first.
 
 ## Slot accounting
 

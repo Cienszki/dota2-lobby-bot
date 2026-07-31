@@ -6,14 +6,14 @@ The bot half is complete and running: a game can be started, filled, played and
 recorded end to end using only Discord and Dota. This document is everything you
 need to build the web half on top of the same data, in increasing detail.
 
-**Read section 0 before writing any code.** Four of those five rules are trivial
-to break by accident and expensive to discover in production.
+**Read section 0 before writing any code.** Most of those rules are trivial to
+break by accident and expensive to discover in production.
 
 ---
 
 ## Contents
 
-- [0. Five invariants you must not break](#0-five-invariants-you-must-not-break)
+- [0. Invariants you must not break](#0-invariants-you-must-not-break)
 - [1. How the two halves connect](#1-how-the-two-halves-connect)
 - [2. Technology](#2-technology)
 - [3. Identity and authentication](#3-identity-and-authentication)
@@ -29,45 +29,84 @@ to break by accident and expensive to discover in production.
 
 ---
 
-## 0. Five invariants you must not break
+## 0. Invariants you must not break
 
-### 0.1 `published` is an authorization boundary, not a UI state
+### 0.1 Publishing controls who hears about a game *while it is filling*
 
-An unpublished game must leave **no trace on any public surface**: no card, no
-"1 game filling" counter, no website entry, no sitemap entry, no stats row, no
-ghost thread. If a member can infer that an unpublished game is happening, the
-feature is broken.
+An unpublished lobby exists so the host can choose who to tell first. It is
+about priority, not permanent secrecy.
 
-Every read path checks it. In practice the leak will come from a stats page or
-an "active games" counter that forgot the filter, not from the obvious places.
+**The rule:**
 
-```ts
-// The ONLY safe listing query for public surfaces
-db.collection('inhouseGames')
-  .where('published', '==', true)
-  .where('state', 'in', ['open', 'ready'])
+```
+publicly visible  ⟺  published === true  OR  state === 'finished'
 ```
 
-Write a test for this in your first week. Create an unpublished game, then hit
-every public route and every API endpoint and assert it appears nowhere.
+Use the shared predicate rather than retyping the condition:
+
+```ts
+import { InhouseStore } from '@dota2inhouse/core';
+if (!InhouseStore.isPubliclyVisible(game)) return notFound();
+```
+
+| Game | Public? | Why |
+|---|---|---|
+| unpublished, `open` / `ready` | **no** | Still filling. The host decides who hears about it. |
+| unpublished, `in_progress` | **no** | Nobody can join anyway; nothing to gain by showing it. |
+| unpublished, **`finished`** | **yes** | It was played. Showing it is how a visitor sees the community is alive. |
+| unpublished, `cancelled` / `expired` / `abandoned` | **no** | Never played. Says nothing good and still leaks that it existed. |
+| published, any state | **yes** | |
+
+Note it is `state === 'finished'` specifically, **not** `isTerminal(state)` —
+that helper also covers cancelled and abandoned games, which stay hidden.
+
+Two listing helpers, and they are not interchangeable:
+
+```ts
+await store.listPublishedOpenGames();    // the live board — published only
+await store.listRecentFinishedGames();   // recent results — published or not
+```
+
+The leak to watch for is a "games filling now" counter or a live board that
+forgot the `published` filter. Write a test in your first week: create an
+unpublished game that is still `open`, hit every public route and API endpoint,
+and assert it appears nowhere. Then finish it and assert it appears.
 
 **One honest caveat to communicate accurately:** inhouses run as league matches,
-so an unpublished game *is* findable on OpenDota or Dotabuff afterwards by
-someone determined. The promise is "the bot never publicises it", not "nobody
-can ever find out". Don't write copy that promises secrecy the architecture
-can't deliver.
+so an unpublished game *is* findable on OpenDota or Dotabuff by someone
+determined, even while it is being played. The promise is "the bot never
+publicises it before you do", not "nobody can ever find out". Don't write copy
+that promises secrecy the architecture can't deliver.
 
-### 0.2 Never expose the hidden balance rating
+### 0.2 There is no player rating, and there must never be one
 
-`inhouseBalance/{steamId32}` holds a per-player fairness rating used solely to
-make `!shuffle` produce even teams.
+**Teams are decided in Dota, not by this system.** Players seat themselves in
+the lobby, or Dota's own Immortal Draft picks random captains who draft their
+own teams (see [§0.2a](#02a-immortal-draft-is-not-wired-up-yet)).
 
-It must be exposed to **nobody**: not the player, not admins, not an API
-response, not a debug route, not a CSV export, not a sorted column. Visible
-anywhere, it becomes a ladder within a week, and a ladder is exactly what this
-community is built to avoid.
+The bot has no skill rating, no fairness score, no team balancer and no
+`!shuffle`. An earlier draft of this system had a hidden balance rating; it was
+removed. Do not reintroduce it in any form — not as a "hidden" input, not as a
+"just for matchmaking" number, not in a `_private` field.
 
-There is deliberately no store method that lists or ranks ratings. Don't add one.
+The reasoning is the same one behind [§0.3](#03-rank-participation-never-performance):
+any number that describes how good a player is will eventually be displayed,
+inferred, or leaked, and then it is a ladder.
+
+### 0.2a Immortal Draft is not wired up yet
+
+The intended team-selection mechanism is Dota's **Immortal Draft** lobby option:
+with ten players, it picks two captains at random and they draft their teams.
+
+**It currently does nothing.** `settings.immortalDraft` is stored, displayed by
+`!settings` and settable with `!immortal on` — but it is never sent to the Game
+Coordinator, because the protobuf schema bundled with `dota2@6.2.0` has no field
+for it. Verified: no `immortal` anywhere in the shipped `.proto` files, and
+`CMsgPracticeLobbySetDetails` has no matching field.
+
+Until that is resolved, **players seat themselves** on Radiant and Dire in the
+lobby, and `!start` requires a 5/5 split. Don't build UI that promises automatic
+team assignment. See [§11](#11-known-gaps-needing-a-bot-change).
 
 ### 0.3 Rank participation, never performance
 
@@ -389,7 +428,6 @@ Full schema in [`inhouse-data-model.md`](./inhouse-data-model.md). Summary:
 | `inhouseAttendance/{gameId}__{steamId32}` | The ledger. |
 | `inhouseModeration/{id}` | Warn/ban records and history. |
 | `inhouseBans/{d_id \| s_id}` | Denormalized enforcement index. **Check this, not the query.** |
-| `inhouseBalance/{steamId32}` | Hidden. Do not read. |
 | `inhouseConfig/{global,admins,schedule,records}` | Configuration you own. |
 | `inhouseReadyPool/{discordId}` | "Who's around". |
 | `inhouseLinkCodes/{CODE}` | One-time link codes. |
@@ -903,7 +941,7 @@ Server-side, every request. It fails closed by design.
 **`leagueId` gates launch.** It defaults to `0`, meaning unset. A game with no
 league ID still runs, but the match is not publicly retrievable, so the
 attendance ledger stays empty, match pages have no rosters, awards never
-generate, the balance rating never updates and retroactive credit finds nothing.
+generate and retroactive credit finds nothing.
 Everything downstream of a match quietly does nothing. The worker logs a warning
 on every lobby creation while it's unset.
 
@@ -911,7 +949,7 @@ Full field table with defaults in
 [`admin-panel-notes.md`](./admin-panel-notes.md#inhouseconfigglobal--admin-defaults-4).
 
 Validate: `dotaTvDelay` ∈ {10,120,300,900}; `gameMode` and `serverRegion` against
-`GAME_MODES` / `SERVER_REGIONS` in `src/inhouse/settings.ts`.
+`GAME_MODES` / `SERVER_REGIONS` in `packages/core/src/settings.ts`.
 
 Note settings are resolved per game **at creation** and stored on the game
 document. Changing defaults does not affect games already open — correct
@@ -1187,17 +1225,27 @@ every request.
 
 Small, well-contained, and worth agreeing before you start.
 
-1. **Unban doesn't restore the Discord role.** `DiscordModeration.liftBan()`
+1. **Immortal Draft doesn't reach the lobby.** The intended team-selection
+   mechanism is inert — the GC schema bundled with `dota2@6.2.0` has no field for
+   it, so `settings.immortalDraft` is stored and displayed but never sent.
+   Players seat themselves instead, and `!start` requires a 5/5 split.
+
+   Fixing it means updating the protobuf schema to a current one and confirming
+   the field name against a live GC. Until then, don't build UI promising
+   automatic team assignment. **This is the largest of the four gaps** and the
+   only one that changes how a game is played.
+
+2. **Unban doesn't restore the Discord role.** `DiscordModeration.liftBan()`
    exists but nothing calls it. Add an `inhouse_ban_lifted` case to the watcher's
    `onWorkerEvent` switch in `src/discord/watcher.ts`, then emit that event from
    the admin panel on revoke. ~10 lines.
-2. **DST on recurring slots** ([9.3](#93-recurring-schedule)). Either warn in the
+3. **DST on recurring slots** ([9.3](#93-recurring-schedule)). Either warn in the
    UI or switch `timeZoneOffsetMinutes` to an IANA zone name.
-3. **No auto-publish fallback.** If publish rate comes in low, the last-resort
+4. **No auto-publish fallback.** If publish rate comes in low, the last-resort
    lever from the design doc — auto-publishing any lobby short of ten for 30
    minutes — is not implemented. Decide the trigger now, while it's hypothetical
    rather than an argument.
-4. **Region partitioning.** `InhousePlayer.region` and `ReadyEntry.region` exist
+5. **Region partitioning.** `InhousePlayer.region` and `ReadyEntry.region` exist
    but nothing reads them. If the community spans EU/NA, ping roles and the live
    board need this early rather than retrofitted.
 
@@ -1237,7 +1285,7 @@ Before calling any stage done:
       counter or stats page.
 - [ ] `/games/{id}` for an unpublished game returns **404** to a non-participant.
 - [ ] A banned user is rejected by the **API**, not just by a disabled button.
-- [ ] `inhouseBalance` is not readable through any route.
+- [ ] No player rating exists anywhere — no skill score, hidden or otherwise.
 - [ ] No page sorts or displays kills, deaths, GPM, damage or win rate.
 - [ ] Reservation creation is a transaction that re-checks `committed < 10`.
 - [ ] Creating a ban writes all three: record, both index entries, and the

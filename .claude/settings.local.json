@@ -21,7 +21,15 @@
       "Bash(git commit -q -m 'docs: website integration guide *)",
       "Bash(cd /Users/marta.kucz/bot/dota2-lobby-bot *)",
       "Bash(sed -i '' \"s|from '\\\\.\\\\./logger\\\\.js'|from './logger.js'|g\" packages/core/src/*.ts)",
-      "Bash(sed -i '' \"s|from '\\\\./fun\\\\.js'|from './awards.js'|g\" packages/core/src/*.ts)"
+      "Bash(sed -i '' \"s|from '\\\\./fun\\\\.js'|from './awards.js'|g\" packages/core/src/*.ts)",
+      "Bash(git commit -q -m 'refactor: extract @dota2inhouse/core as a shared workspace package *)",
+      "Bash(sort -t= -k2 -n)",
+      "Bash(git rm *)",
+      "Bash(sed -i '' \"/^import { EmbedBuilder } from 'discord.js';$/d\" src/discord/watcher.ts)",
+      "Bash(sed -i '' \"/^import { InhouseStore, LOBBY_CAPACITY/!b\" src/discord/surfaces.ts)",
+      "Bash(grep -v \"^docs/website-integration.md:.*no \\\\`!shuffle\\\\`\\\\|removed\")",
+      "Bash(visibility)",
+      "Bash(git commit -q -m 'fix: correct the publish visibility rule and remove team balancing *)"
     ],
     "additionalDirectories": [
       "/private/tmp"

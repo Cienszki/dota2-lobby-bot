@@ -20,8 +20,8 @@ import {
   type Message,
   type TextChannel,
 } from 'discord.js';
-import { logger } from '@dota2inhouse/core';
-import type { InhouseGame, InhouseStore, Membership } from '@dota2inhouse/core';
+import { InhouseStore, logger } from '@dota2inhouse/core';
+import type { InhouseGame, Membership } from '@dota2inhouse/core';
 import type { DiscordConfig } from './config.js';
 import { renderGameCard, renderHostPanel, publishAnnouncement } from './render.js';
 
@@ -119,14 +119,24 @@ export class SurfaceManager {
   // ─── Public card ───────────────────────────────────────────────────────────
 
   /**
-   * The public card. Created on first publish, edited from then on.
+   * The public card. Created when a game first becomes publicly visible, and
+   * edited in place from then on.
    *
-   * The early return for an unpublished game is the single most important line
-   * in this file: if a member can infer that an unpublished game is happening,
-   * the design has failed.
+   * Two ways to become visible, and the distinction matters:
+   *
+   *   - **published** — the host opened it up while it was still filling. The
+   *     card appears immediately, with the ping.
+   *   - **finished** — the game was played. It appears afterwards even if it
+   *     was never published, because keeping a lobby quiet is about choosing
+   *     who to tell while there are still slots, not about hiding that the
+   *     match happened. A visitor seeing recent games is how they can tell the
+   *     community is alive.
+   *
+   * A game that is still filling and unpublished has no card at all. That is
+   * the one case this early return protects.
    */
   async updateCard(game: InhouseGame, members: Membership[]): Promise<void> {
-    if (!game.published) return;
+    if (!InhouseStore.isPubliclyVisible(game)) return;
 
     const rendered = renderGameCard(game, members);
 
@@ -153,6 +163,7 @@ export class SurfaceManager {
         components: rendered.components,
       });
 
+
       await this.store.updateGame(game.id, {
         'discord.cardChannelId': sent.channelId,
         'discord.cardMessageId': sent.id,
@@ -166,11 +177,18 @@ export class SurfaceManager {
   /**
    * The announcement text plus any opt-in role mentions.
    *
-   * Only the roles the host's game actually matches are pinged, and every role
-   * here is opt-in — a mandatory ping is how you train 2,000 people to mute a
-   * channel (§6).
+   * Only fired for a game that is still recruiting. A card that first appears
+   * *after* the match — an unpublished game becoming visible now that it's
+   * finished — must not ping anyone: notifying people about a game they can no
+   * longer join is pure noise, and it is exactly how a channel gets muted.
+   *
+   * Every role here is opt-in regardless. A mandatory ping is how you train
+   * 2,000 people to mute a channel (§6).
    */
   private pingContent(game: InhouseGame): string {
+    const recruiting = game.state === 'open' || game.state === 'ready';
+    if (!game.published || !recruiting) return '';
+
     const roles = Object.values(this.config.pingRoles);
     const mentions = roles.map((id) => `<@&${id}>`).join(' ');
     return [mentions, publishAnnouncement(game)].filter(Boolean).join('\n');

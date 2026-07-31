@@ -8,9 +8,9 @@
 // Everything in here is safety-critical to keep identical across both. Three
 // pieces in particular produce bugs that only appear under load if they drift:
 //
-//   InhouseStore.createReservation    race-safe slot allocation
+//   InhouseStore.createReservation        race-safe slot allocation
 //   InhouseStore.createModerationRecord   ban record + enforcement index
-//   InhouseStore.computeSlots         the in-lobby / reserved double-count fix
+//   InhouseStore.computeSlots             the in-lobby / reserved double-count fix
 //
 // That is the whole reason this package exists. Reimplementing any of them on
 // one side is how you get a lobby that overbooks at nine players, or a ban that
@@ -21,6 +21,9 @@
 //   chat-commands.ts the `!command` surface
 //   session.ts       per-game orchestration against the Game Coordinator
 //   fun.ts           `!roll`, `!coin`, `!wisdom` and friends
+//
+// There is no team-balancing or player-rating logic here, and there must not
+// be: teams are decided in Dota, not by this system.
 
 // ─── Domain types ────────────────────────────────────────────────────────────
 export type {
@@ -39,7 +42,6 @@ export type {
   Reservation,
   WaitlistEntry,
   InhousePlayer,
-  BalanceRating,
   ModerationRecord,
   BanStatus,
   AttendanceRecord,
@@ -101,15 +103,6 @@ export type { SteamMatchDetails, SteamMatchPlayer } from './steam-api.js';
 // ─── Silly awards (§10) ──────────────────────────────────────────────────────
 export { AWARDS, selectAwards } from './awards.js';
 export type { Award, AwardDefinition } from './awards.js';
-
-// ─── Hidden balance rating (§10) ─────────────────────────────────────────────
-//
-// `shuffle` and `applyMatchResult` are exported because the bot needs them.
-// The RATING ITSELF must never reach a user-facing surface — not the player,
-// not admins, not an API response, not a sorted column. Visible anywhere, it
-// becomes a ladder within a week.
-export { shuffle, applyMatchResult, dampingFor, DEFAULT_RATING } from './balance.js';
-export type { ShuffleResult } from './balance.js';
 
 // ─── Steam ↔ Discord linking (§3) ────────────────────────────────────────────
 export { generateCode, issueLinkCode, LINK_CODE_TTL_SECONDS } from './link-codes.js';

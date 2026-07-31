@@ -99,6 +99,14 @@ export interface InhouseSettings {
    * 1 = Automatic / coin flip (players pick side + pick order, two-phase launch)
    */
   selectionPriorityRules?: number;
+  /**
+   * Immortal Draft — random captains who draft their own teams.
+   *
+   * NOT CURRENTLY APPLIED. The Game Coordinator schema bundled with
+   * `dota2@6.2.0` has no field for it (see docs/worker-api.md), so this value
+   * is stored and displayed but never reaches the lobby. Teams are seated by
+   * the players themselves until the schema is updated.
+   */
   immortalDraft?: boolean;
   cheatsEnabled?: boolean;
   fillWithBots?: boolean;
@@ -119,8 +127,6 @@ export interface InhouseSettings {
   publishGateGames?: number;
   /** Max publishes per person per day. 0 = unlimited. */
   publishesPerDay?: number;
-  /** Team selection strategy when !start is called with lopsided sides. */
-  teamSelection?: 'auto_shuffle' | 'manual';
   /** Seconds of abortable countdown before launch (§7.2). */
   startCountdownSeconds?: number;
   /** Ban ladder, in days. 0 in the final position means permanent. */
@@ -205,9 +211,6 @@ export interface InhouseGame {
    * same thing on every surface at the same moment.
    */
   slotSnapshot?: SlotSnapshot | null;
-
-  /** Last split proposed by `!shuffle`, so the card can show it. */
-  proposedTeams?: { radiant: string[]; dire: string[]; at: string } | null;
 
   /** Filled by result ingestion once the match settles. */
   result?: GameResult | null;
@@ -328,20 +331,6 @@ export interface InhousePlayer {
    */
   noShowCount: number;
   lastNoShowAt: string | null;
-}
-
-/**
- * Hidden balance rating (§10). Firestore: `inhouseBalance/{steamId32}`.
- *
- * EXPOSED TO NOBODY — not the player, not admins, not the API, not a debug
- * command. It exists solely as an input to `!shuffle`. Anything that reads this
- * collection and renders it has broken the design.
- */
-export interface BalanceRating {
-  steamId32: string;
-  rating: number;
-  gamesRated: number;
-  updatedAt: string;
 }
 
 // ─── Moderation ──────────────────────────────────────────────────────────────

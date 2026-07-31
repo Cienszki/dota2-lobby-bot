@@ -598,7 +598,6 @@ export class InhouseSession {
       },
       countdownRunning: () => this.countdownRunning(),
 
-      applyTeams: (radiant, dire) => this.applyTeams(radiant, dire),
       applySettings: (patch) => this.applySettings(patch),
       publish: (bySteamId32) => this.publish(bySteamId32),
 
@@ -713,38 +712,6 @@ export class InhouseSession {
         return last ? `${this.deps.siteUrl}/games/${last.id}` : null;
       },
     };
-  }
-
-  /**
-   * Announce a team split and clear anyone sitting on the wrong side.
-   *
-   * The GC gives no way to seat another player, so this asks rather than moves
-   * (see `DotaClient.movePlayerToPool`). Players who are already on their
-   * assigned side are left alone — being bounced out of a correct seat by a bot
-   * is exactly the small, memorable annoyance §7.2 warns about.
-   */
-  private async applyTeams(radiant: string[], dire: string[]): Promise<void> {
-    const members = await this.store.listMemberships(this.game.id, true);
-    const nameOf = (id: string): string =>
-      members.find((m) => m.steamId32 === id)?.playerName ?? id;
-
-    const wrongSide = members.filter(
-      (m) =>
-        (m.side === 'radiant' && !radiant.includes(m.steamId32)) ||
-        (m.side === 'dire' && !dire.includes(m.steamId32))
-    );
-
-    for (const member of wrongSide) {
-      await this.dota.movePlayerToPool(member.steamId32).catch(() => undefined);
-    }
-
-    await this.dota.sendChatMessage(
-      `Radiant: ${radiant.map(nameOf).join(', ')} | Dire: ${dire.map(nameOf).join(', ')} — take your side.`
-    );
-
-    await this.store.updateGame(this.game.id, {
-      proposedTeams: { radiant, dire, at: new Date().toISOString() },
-    });
   }
 
   private async applySettings(patch: Partial<ResolvedSettings>): Promise<void> {

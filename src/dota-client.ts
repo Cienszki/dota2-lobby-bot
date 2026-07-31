@@ -25,10 +25,17 @@
 const Steam = require('steam');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const Dota2 = require('dota2');
-// node-dota2's _lobbyOptions whitelist does not include selection_priority_rules,
-// so it gets silently dropped by _parseOptions. Patch it in so the field is forwarded
-// to CMsgPracticeLobbySetDetails when creating/configuring a lobby.
+// node-dota2 filters lobby options through a hard-coded whitelist
+// (`Dota2._lobbyOptions`) and *silently drops* anything absent from it — see
+// `_parseOptions` in dota2/handlers/lobbies.js. Several fields that exist in
+// CMsgPracticeLobbySetDetails are missing from that whitelist, so they have to
+// be patched in or they never reach the Game Coordinator.
+//
+// Verified present in the proto, missing from the whitelist:
 Dota2._lobbyOptions.selection_priority_rules = 'number';
+Dota2._lobbyOptions.visibility = 'number';   // without this every lobby is created public
+Dota2._lobbyOptions.intro_mode = 'boolean';
+Dota2._lobbyOptions.lan = 'boolean';
 
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -516,26 +523,6 @@ export class DotaClient extends EventEmitter {
     const accountId = parseInt(steamId32, 10);
     this.dota2.practiceLobbyKick(accountId);
     logger.debug(`Kicked player ${steamId32}`);
-  }
-
-  /**
-   * Move a player out of their team slot and back into the unassigned pool.
-   *
-   * **This is as far as the GC lets us go.** There is no API to place another
-   * player into a specific team slot — `joinPracticeLobbyTeam` only works on
-   * yourself. So a bot-driven team assignment can only ever be:
-   *
-   *   1. announce the intended split in chat, then
-   *   2. clear anyone sitting on the wrong side, so they can re-seat.
-   *
-   * `!shuffle` is built on exactly that, and the chat wording reflects it —
-   * players are asked to take their side rather than told they've been moved.
-   */
-  async movePlayerToPool(steamId32: string): Promise<void> {
-    if (!this.isConnected) throw new Error('Not connected to Dota 2 GC');
-    const accountId = parseInt(steamId32, 10);
-    this.dota2.practiceLobbyKickFromTeam(accountId);
-    logger.debug(`Moved player ${steamId32} to the unassigned pool`);
   }
 
   /**

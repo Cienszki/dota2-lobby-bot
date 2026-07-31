@@ -6,7 +6,7 @@
 //
 //   1. **Steam Web API** — winner, duration, roster, heroes. Available within a
 //      minute or two of the match ending. This writes the attendance ledger,
-//      updates player counters and moves the hidden balance rating. Everything
+//      updates the player counters. Everything
 //      that matters is done at this point and the game is `finished`.
 //
 //   2. **OpenDota** — courier deaths, time spent dead, tangos bought. Only
@@ -28,7 +28,6 @@
 
 import type { InhouseStore } from './store.js';
 import type { AttendanceRecord, InhouseGame } from './types.js';
-import { applyMatchResult } from './balance.js';
 import { selectAwards, type Award } from './awards.js';
 import {
   abandoned,
@@ -146,7 +145,7 @@ export async function ingestMatchResult(
   const result = await writeMatchResult(store, game, details);
 
   // Awards are cosmetic and OpenDota is slow, so this is deliberately detached:
-  // the ledger, the counters and the balance rating are already committed.
+  // the ledger and the player counters are already committed.
   if (options.fetchAwards !== false) {
     void backfillAwards(store, game.id, matchId).catch((error) => {
       logger.warn(`Award backfill failed for game ${game.id}: ${String(error)}`);
@@ -207,9 +206,6 @@ export async function writeMatchResult(
       .map((r) => r.steamId32);
     await bumpPlayerTotals(store, record, teammates);
   }
-
-  // ── Hidden balance rating ──
-  await applyMatchResult(store, radiant, dire, match.radiant_win);
 
   await store.updateGame(game.id, {
     dotaMatchId: match.match_id,
