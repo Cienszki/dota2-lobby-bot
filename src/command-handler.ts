@@ -1,10 +1,23 @@
 // bot-worker/src/command-handler.ts
-// Processes commands from the Firestore queue and executes them on the Dota 2 client
+// Processes commands from the Firestore queue and executes them on the Dota 2 client.
+//
+// Two command families share this queue:
+//   - tournament commands (create_lobby, invite_players, set_teams, …) — the
+//     original flow, with fixed teams and auto-kick of uninvited players
+//   - inhouse commands (create_inhouse_lobby, publish_game, …) — the open 5v5
+//     flow, where the lobby is the front door and anyone with the password may
+//     walk in
+//
+// The distinction is carried by `settings.mode`. Everything tournament-related
+// behaves exactly as it did before inhouses existed.
 
 import type { Firestore } from 'firebase-admin/firestore';
 import type { DotaClient } from './dota-client.js';
 import type { EventBridge } from './event-emitter.js';
-import { DEFAULT_INHOUSE_SETTINGS, normalizeInhouseSettings } from './inhouse-support.js';
+import { InhouseStore } from './inhouse/store.js';
+import { InhouseSession } from './inhouse/session.js';
+import { resolveSettings } from './inhouse/settings.js';
+import { ingestMatchResult } from './inhouse/attendance.js';
 import { logger } from './logger.js';
 
 interface BotCommand {
@@ -28,6 +41,10 @@ interface CommandDocument {
 export class CommandHandler {
   private isProcessing = false;
   private pollInterval: ReturnType<typeof setInterval> | null = null;
+  private store: InhouseStore;
+  /** The inhouse game this worker is currently hosting, if any. */
+  private session: InhouseSession | null = null;
+
   /** Commands older than this (ms) are skipped and marked as expired */
   private static readonly MAX_COMMAND_AGE_MS = 5 * 60 * 1000; // 5 minutes
   /** Warn if queue has more than this many pending commands */
@@ -38,8 +55,11 @@ export class CommandHandler {
     private botAccountId: string,
     private dotaClient: DotaClient,
     private pollIntervalMs: number = 2000,
-    private eventBridge?: EventBridge
-  ) {}
+    private eventBridge?: EventBridge,
+    private siteUrl: string = process.env.SITE_URL || 'https://dota2inhouse.pl'
+  ) {
+    this.store = new InhouseStore(db);
+  }
 
   /**
    * Start polling for commands
@@ -59,6 +79,8 @@ export class CommandHandler {
       clearInterval(this.pollInterval);
       this.pollInterval = null;
     }
+    this.session?.stop();
+    this.session = null;
     logger.info('CommandHandler: Stopped');
   }
 
@@ -144,36 +166,66 @@ export class CommandHandler {
   private async executeCommand(
     command: BotCommand
   ): Promise<Record<string, unknown> | null> {
-    const inhouseSettings = normalizeInhouseSettings(command.settings as Record<string, unknown> | undefined);
-
     switch (command.type) {
+      // ─── Inhouse (§5, §6) ────────────────────────────────────────────────
+
+      case 'create_inhouse_lobby':
+        return this.createInhouseLobby(command);
+
+      case 'end_inhouse_session': {
+        const gameId = command.gameId as string | undefined;
+        if (this.session && (!gameId || this.session.gameId === gameId)) {
+          this.session.stop();
+          this.eventBridge?.setInhouseSession(null);
+          this.session = null;
+        }
+        await this.dotaClient.leaveLobby();
+        return { ended: true };
+      }
+
+      case 'ingest_match_result': {
+        // Eventually-consistent job, deliberately not awaited: OpenDota can lag
+        // by many minutes and the command queue must not block on it.
+        const gameId = command.gameId as string;
+        const matchId = Number(command.dotaMatchId);
+        const game = await this.store.getGame(gameId);
+        if (!game) throw new Error(`Unknown inhouse game ${gameId}`);
+
+        void ingestMatchResult(this.store, game, matchId).catch((error) => {
+          logger.error(`Match ingestion failed for game ${gameId}`, error);
+        });
+        return { ingestionStarted: true, dotaMatchId: matchId };
+      }
+
+      // ─── Tournament (unchanged behaviour) ────────────────────────────────
+
       case 'create_lobby': {
-        const settings = command.settings as Record<string, unknown>;
-        this.eventBridge?.applyInhouseSettings(settings);
+        const settings = (command.settings as Record<string, unknown>) ?? {};
+        const resolved = resolveSettings({ mode: 'tournament' }, settings);
+
         await this.dotaClient.createLobby({
           name: command.lobbyName as string,
           password: command.lobbyPassword as string,
-          gameMode: inhouseSettings.gameMode ?? (settings.gameMode as number) || 2,
-          serverRegion: inhouseSettings.serverRegion ?? (settings.serverRegion as number) || 8,
-          visibility: (settings.visibility as number) || 2,
-          dotaTvDelay: inhouseSettings.dotaTvDelay ?? (settings.dotaTvDelay as number) || 120,
-          // Session-level seriesType (from match format) overrides global lobby config
+          gameMode: resolved.gameMode,
+          serverRegion: resolved.serverRegion,
+          visibility: resolved.visibility,
+          dotaTvDelay: resolved.dotaTvDelay,
+          // Session-level seriesType (from match format) overrides global config
           seriesType: (command.seriesTypeOverride as number) ?? (settings.seriesType as number) ?? 0,
           radiantSeriesWins: command.radiantSeriesWins as number | undefined,
           direSeriesWins: command.direSeriesWins as number | undefined,
-          leagueId: inhouseSettings.leagueId ?? (settings.leagueId as number | undefined),
-          cheatsEnabled: (settings.cheatsEnabled as boolean) || false,
-          fillWithBots: (settings.fillWithBots as boolean) || false,
-          allowSpectators: (settings.allowSpectators as boolean) ?? true,
-          pauseSetting: (settings.pauseSetting as number) || 1,
+          leagueId: resolved.leagueId || undefined,
+          cheatsEnabled: resolved.cheatsEnabled,
+          fillWithBots: resolved.fillWithBots,
+          allowSpectators: resolved.allowSpectators,
+          pauseSetting: resolved.pauseSetting,
           selectionPriorityRules: settings.selectionPriorityRules as number | undefined,
         });
 
-        // Emit lobby_created event
         await this.emitEvent({
           type: 'lobby_created',
           sessionId: command.sessionId as string,
-          dotaLobbyId: 'pending', // Will be updated by lobby update event
+          dotaLobbyId: this.dotaClient.lobbyId ?? 'pending',
           timestamp: new Date().toISOString(),
         });
 
@@ -243,64 +295,18 @@ export class CommandHandler {
         return { teamsSet: true, teamACount: teamA.length, teamBCount: teamB.length };
       }
 
+      // ─── Shared ──────────────────────────────────────────────────────────
+
       case 'send_chat': {
         await this.dotaClient.sendChatMessage(command.message as string);
         return { messageSent: true };
       }
 
-      case 'publish_lobby': {
-        this.eventBridge?.applyInhouseSettings({
-          ...inhouseSettings,
-          published: true,
-        });
-        await this.emitEvent({
-          type: 'lobby_published',
-          sessionId: command.sessionId as string,
-          published: true,
-          mode: inhouseSettings.mode,
-          settings: inhouseSettings,
-          timestamp: new Date().toISOString(),
-        });
-        return { published: true, settings: inhouseSettings };
-      }
-
-      case 'lock_lobby': {
-        this.eventBridge?.applyInhouseSettings({
-          ...inhouseSettings,
-          locked: true,
-        });
-        await this.emitEvent({
-          type: 'lobby_locked',
-          sessionId: command.sessionId as string,
-          locked: true,
-          mode: inhouseSettings.mode,
-          timestamp: new Date().toISOString(),
-        });
-        return { locked: true };
-      }
-
-      case 'unlock_lobby': {
-        this.eventBridge?.applyInhouseSettings({
-          ...inhouseSettings,
-          locked: false,
-        });
-        await this.emitEvent({
-          type: 'lobby_unlocked',
-          sessionId: command.sessionId as string,
-          locked: false,
-          mode: inhouseSettings.mode,
-          timestamp: new Date().toISOString(),
-        });
-        return { locked: false };
-      }
-
-      case 'get_inhouse_status': {
-        return {
-          mode: inhouseSettings.mode ?? DEFAULT_INHOUSE_SETTINGS.mode,
-          published: inhouseSettings.published ?? DEFAULT_INHOUSE_SETTINGS.published,
-          locked: inhouseSettings.locked ?? DEFAULT_INHOUSE_SETTINGS.locked,
-          settings: inhouseSettings,
-        };
+      case 'invite_player': {
+        // Used by the inhouse Join flow: a linked player pressed Join and gets
+        // an automatic Steam invite alongside their reservation (§3).
+        await this.dotaClient.invitePlayer(command.steamId32 as string);
+        return { invited: command.steamId32 };
       }
 
       case 'kick_player': {
@@ -328,6 +334,96 @@ export class CommandHandler {
         logger.warn(`Unknown command type: ${command.type}`);
         return null;
     }
+  }
+
+  /**
+   * Open the Dota lobby for an inhouse game and attach a session to it.
+   *
+   * The lobby is created up front, at game creation, not when ten people are
+   * ready (§5) — which is why the Steam account is leased from creation to match
+   * end, and why the pool must be sized for concurrent *open lobbies* rather
+   * than concurrent matches (§12).
+   */
+  private async createInhouseLobby(command: BotCommand): Promise<Record<string, unknown>> {
+    const gameId = command.gameId as string;
+    if (!gameId) throw new Error('create_inhouse_lobby requires gameId');
+
+    const game = await this.store.getGame(gameId);
+    if (!game) throw new Error(`Unknown inhouse game ${gameId}`);
+
+    const settings = game.settings;
+
+    // Every inhouse runs as a league game — that single decision is what makes
+    // match pages, the attendance ledger and post-game stats possible without
+    // any manual bookkeeping (§1). Without it the game still runs, but nothing
+    // downstream of the match will work.
+    if (!settings.leagueId) {
+      logger.warn(
+        `Inhouse game ${gameId} has no leagueId configured. The match will NOT be ` +
+        `publicly retrievable, so attendance, match pages and awards will be empty.`
+      );
+    }
+
+    const lobbyName = (command.lobbyName as string) || `inhouse-${game.gameNumber}`;
+    const lobbyPassword =
+      (command.lobbyPassword as string) || String(Math.floor(1000 + Math.random() * 9000));
+
+    await this.store.transitionState(gameId, 'lobby_creating', { botAccountId: this.botAccountId });
+
+    await this.dotaClient.createLobby({
+      name: lobbyName,
+      password: lobbyPassword,
+      gameMode: settings.gameMode,
+      serverRegion: settings.serverRegion,
+      visibility: settings.visibility,
+      dotaTvDelay: settings.dotaTvDelay,
+      seriesType: 0,
+      leagueId: settings.leagueId || undefined,
+      cheatsEnabled: settings.cheatsEnabled,
+      fillWithBots: settings.fillWithBots,
+      allowSpectators: settings.allowSpectators,
+      pauseSetting: settings.pauseSetting,
+      selectionPriorityRules: settings.selectionPriorityRules,
+    });
+
+    // No `setSessionTeams` call here, and that is the point: an inhouse lobby
+    // has no allowlist, so the tournament auto-kick guard stays disabled and
+    // anyone with the password can walk in. Bans are enforced separately, by
+    // BanGuard, on a per-player basis.
+
+    await this.store.updateGame(gameId, {
+      dotaLobbyId: this.dotaClient.lobbyId,
+      lobbyName,
+      lobbyPassword,
+      botAccountId: this.botAccountId,
+    });
+    await this.store.transitionState(gameId, 'open');
+
+    const refreshed = await this.store.getGame(gameId);
+    if (!refreshed) throw new Error(`Game ${gameId} vanished during creation`);
+
+    this.session?.stop();
+    this.session = new InhouseSession(refreshed, {
+      store: this.store,
+      dotaClient: this.dotaClient,
+      emit: (event) => this.emitEvent(event),
+      siteUrl: this.siteUrl,
+      isAdmin: (steamId32) => this.store.isAdmin({ steamId32 }),
+    });
+    this.session.start();
+    this.eventBridge?.setInhouseSession(this.session);
+
+    await this.emitEvent({
+      type: 'inhouse_lobby_created',
+      gameId,
+      dotaLobbyId: this.dotaClient.lobbyId,
+      lobbyName,
+      lobbyPassword,
+      botAccountId: this.botAccountId,
+      timestamp: new Date().toISOString(),
+    });
+
+    return { gameId, lobbyName, lobbyPassword, dotaLobbyId: this.dotaClient.lobbyId };
   }
 
   /**

@@ -2,7 +2,11 @@
   "permissions": {
     "allow": [
       "Bash(git add *)",
-      "Bash(git commit -q -m 'wip: inhouse settings scaffolding, publish/lock commands, admin panel notes *)"
+      "Bash(git commit -q -m 'wip: inhouse settings scaffolding, publish/lock commands, admin panel notes *)",
+      "Bash(npm install *)",
+      "Read(//Users/marta.kucz/.nvm/versions/**)",
+      "Read(//usr/local/bin/**)",
+      "Bash(git commit -q -m 'feat\\(inhouse\\): worker-side inhouse system *)"
     ]
   }
 }

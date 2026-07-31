@@ -170,6 +170,23 @@ export class DotaClient extends EventEmitter {
     return this._connected && this._inDota;
   }
 
+  /**
+   * The bot's own Steam32 ID, available after login.
+   *
+   * Every slot calculation must exclude this. The bot sits in the lobby like
+   * any other member, so counting it makes the lobby look one player fuller
+   * than it is — at exactly the moment that matters most (§7).
+   */
+  get botSteamId32(): string | null {
+    return this._botSteam32;
+  }
+
+  /** Current GC lobby ID, or null when no lobby is open. */
+  get lobbyId(): string | null {
+    const id = this.dota2.Lobby?.lobby_id;
+    return id ? String(id) : null;
+  }
+
   // ─── Connection ─────────────────────────────────────────────────────
 
   async connect(): Promise<void> {
@@ -478,6 +495,97 @@ export class DotaClient extends EventEmitter {
     const accountId = parseInt(steamId32, 10);
     this.dota2.practiceLobbyKick(accountId);
     logger.debug(`Kicked player ${steamId32}`);
+  }
+
+  /**
+   * Move a player out of their team slot and back into the unassigned pool.
+   *
+   * **This is as far as the GC lets us go.** There is no API to place another
+   * player into a specific team slot — `joinPracticeLobbyTeam` only works on
+   * yourself. So a bot-driven team assignment can only ever be:
+   *
+   *   1. announce the intended split in chat, then
+   *   2. clear anyone sitting on the wrong side, so they can re-seat.
+   *
+   * `!shuffle` is built on exactly that, and the chat wording reflects it —
+   * players are asked to take their side rather than told they've been moved.
+   */
+  async movePlayerToPool(steamId32: string): Promise<void> {
+    if (!this.isConnected) throw new Error('Not connected to Dota 2 GC');
+    const accountId = parseInt(steamId32, 10);
+    this.dota2.practiceLobbyKickFromTeam(accountId);
+    logger.debug(`Moved player ${steamId32} to the unassigned pool`);
+  }
+
+  /**
+   * Park the bot in the broadcaster slot so it cannot occupy a player seat.
+   *
+   * Belt and braces on top of filtering by `botSteamId32`: the ID filter is the
+   * real guarantee (it works even if this call is rejected), and this keeps the
+   * lobby UI honest for the ten humans looking at it.
+   *
+   * DOTA_GC_TEAM_BROADCASTER = 2.
+   */
+  async parkAsBroadcaster(): Promise<void> {
+    if (!this.isConnected) return;
+    try {
+      this.dota2.joinPracticeLobbyTeam(0, 2);
+      logger.info('Bot parked in the broadcaster slot');
+    } catch (error) {
+      // Non-fatal: the Steam32 filter already excludes the bot from every count.
+      logger.warn(`Could not park bot as broadcaster: ${String(error)}`);
+    }
+  }
+
+  /**
+   * Change settings on an already-open lobby (the `!mode` / `!region` path).
+   *
+   * The GC replaces the whole details message, so partial updates must be
+   * merged over the current lobby state by the caller — passing only the
+   * changed field would reset everything else to its proto default.
+   */
+  async applyLobbySettings(partial: Partial<LobbyCreateOptions>): Promise<void> {
+    if (!this.isConnected) throw new Error('Not connected to Dota 2 GC');
+    if (!this._currentLobby) throw new Error('No active lobby to configure');
+
+    const lobby = this._currentLobby as Record<string, unknown>;
+    const options: Record<string, unknown> = {
+      game_name: partial.name ?? lobby.game_name,
+      pass_key: partial.password ?? lobby.pass_key,
+      game_mode: partial.gameMode ?? lobby.game_mode,
+      server_region: partial.serverRegion ?? lobby.server_region,
+      visibility: partial.visibility ?? lobby.visibility,
+      dota_tv_delay:
+        partial.dotaTvDelay !== undefined
+          ? this.dotaTvSecondsToEnum(partial.dotaTvDelay)
+          : lobby.dota_tv_delay,
+      allow_cheats: partial.cheatsEnabled ?? lobby.allow_cheats,
+      fill_with_bots: partial.fillWithBots ?? lobby.fill_with_bots,
+      allow_spectating: partial.allowSpectators ?? lobby.allow_spectating,
+      pause_setting: partial.pauseSetting ?? lobby.pause_setting,
+      selection_priority_rules:
+        partial.selectionPriorityRules ?? lobby.selection_priority_rules,
+    };
+    if (partial.leagueId ?? lobby.leagueid) {
+      options.leagueid = partial.leagueId ?? lobby.leagueid;
+    }
+
+    return new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Lobby config timeout (15s)')), 15000);
+      this.dota2.configPracticeLobby(options, (err: Error | null) => {
+        clearTimeout(timeout);
+        if (err) {
+          logger.error('Failed to apply lobby settings', err);
+          reject(err);
+          return;
+        }
+        if (partial.selectionPriorityRules !== undefined) {
+          this._selectionPriorityRules = partial.selectionPriorityRules;
+        }
+        logger.info('Lobby settings applied');
+        resolve();
+      });
+    });
   }
 
   async startGame(): Promise<void> {

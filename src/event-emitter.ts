@@ -3,7 +3,7 @@
 
 import type { Firestore } from 'firebase-admin/firestore';
 import type { DotaClient, LobbyPlayerInfo, LobbyChatMessage, TeamSlotValidation } from './dota-client.js';
-import { DEFAULT_INHOUSE_SETTINGS, normalizeInhouseSettings } from './inhouse-support.js';
+import type { InhouseSession } from './inhouse/session.js';
 import { LateTimer, type LateTimerConfig } from './late-timer.js';
 import { logger } from './logger.js';
 
@@ -25,7 +25,14 @@ export class EventBridge {
   private slotsReadyEmitted = false;
   private customCommands: CustomBotCommand[] = [];
   private lateTimer: LateTimer | null = null;
-  private currentInhouseSettings = DEFAULT_INHOUSE_SETTINGS;
+  /**
+   * The inhouse game this worker is hosting, if any.
+   *
+   * EventBridge owns the only subscription to the Dota client (`stop()` calls
+   * `removeAllListeners`), so GC events reach the session by being forwarded
+   * from here rather than by the session subscribing on its own.
+   */
+  private inhouseSession: InhouseSession | null = null;
 
   constructor(
     private db: Firestore,
@@ -39,9 +46,9 @@ export class EventBridge {
     this.customCommands = cmds;
   }
 
-  /** Apply inhouse mode/runtime state for the active lobby session. */
-  applyInhouseSettings(settings: Record<string, unknown>): void {
-    this.currentInhouseSettings = normalizeInhouseSettings(settings);
+  /** Attach or detach the active inhouse session. */
+  setInhouseSession(session: InhouseSession | null): void {
+    this.inhouseSession = session;
   }
 
   /** Create and start a LateTimer for the current session. */
@@ -186,7 +193,6 @@ export class EventBridge {
     this.previousPlayers.clear();
     this.gameDetected = false;
     this.slotsReadyEmitted = false;
-    this.currentInhouseSettings = DEFAULT_INHOUSE_SETTINGS;
   }
 
   /**
@@ -200,7 +206,6 @@ export class EventBridge {
     this.previousPlayers.clear();
     this.gameDetected = false;
     this.slotsReadyEmitted = false;
-    this.currentInhouseSettings = DEFAULT_INHOUSE_SETTINGS;
   }
 
   // ─── Event Handlers ────────────────────────────────────────────────
@@ -211,6 +216,13 @@ export class EventBridge {
     direTeamName: string;
     slotValidation: TeamSlotValidation | null;
   }): Promise<void> {
+    // Inhouse games are driven by the session, which owns membership records,
+    // reservations and ban enforcement. It runs regardless of whether a
+    // tournament `sessionId` is set.
+    if (this.inhouseSession) {
+      await this.inhouseSession.onLobbyUpdate(data.players);
+    }
+
     if (!this.currentSessionId) return;
 
     // Detect player joins/leaves/moves
@@ -266,15 +278,10 @@ export class EventBridge {
       team: p.team,
     })));
 
-    const inhouseState = {
-      mode: this.currentInhouseSettings.mode,
-      published: this.currentInhouseSettings.published,
-      locked: this.currentInhouseSettings.locked,
-      reservationTtlSeconds: this.currentInhouseSettings.reservationTtlSeconds,
-      idleLobbyExpiryMinutes: this.currentInhouseSettings.idleLobbyExpiryMinutes,
-    };
-
-    // Full lobby state update
+    // Full lobby state update.
+    // Inhouse lobby state is NOT carried here — it lives on the game document
+    // in Firestore, written by the session, so Discord and the website read one
+    // authoritative record instead of reassembling it from an event stream.
     await this.emitEvent({
       type: 'lobby_state_update',
       sessionId: this.currentSessionId,
@@ -286,7 +293,7 @@ export class EventBridge {
       radiantTeamName: data.radiantTeamName,
       direTeamName: data.direTeamName,
       slotValidation: data.slotValidation ?? null,
-      inhouseState,
+      inhouseGameId: this.inhouseSession?.gameId ?? null,
       timestamp: new Date().toISOString(),
     });
 
@@ -305,6 +312,14 @@ export class EventBridge {
   }
 
   private async handleChatMessage(msg: LobbyChatMessage): Promise<void> {
+    // Inhouse commands are the lobby's real UI (§7.3), so they get first refusal
+    // on every message. A consumed command is not forwarded — the bot's own
+    // reply is the record of what happened.
+    if (this.inhouseSession) {
+      const consumed = await this.inhouseSession.onChatMessage(msg);
+      if (consumed) return;
+    }
+
     if (!this.currentSessionId) return;
 
     // Check custom bot commands first (case-insensitive, exact match)
@@ -350,27 +365,34 @@ export class EventBridge {
   }
 
   private async handleSourceTVData(data: unknown): Promise<void> {
-    if (!this.currentSessionId) return;
-
     // SourceTV data comes in when a game is live.
     // Structure varies, but presence of data indicates a game is running
     const tvData = data as Record<string, unknown>;
+    if (this.gameDetected || !tvData) return;
 
-    if (!this.gameDetected && tvData) {
-      this.gameDetected = true;
-      // Game has started — cancel any pending late arrival timers
-      this.lateTimer?.cancel();
-      this.lateTimer = null;
-      const matchId = tvData.match_id || tvData.matchid;
-      if (matchId) {
-        await this.emitEvent({
-          type: 'game_started',
-          sessionId: this.currentSessionId,
-          dotaMatchId: Number(matchId),
-          timestamp: new Date().toISOString(),
-        });
-      }
+    const matchId = tvData.match_id || tvData.matchid;
+    if (!matchId) return;
+
+    this.gameDetected = true;
+    // Game has started — cancel any pending late arrival timers
+    this.lateTimer?.cancel();
+    this.lateTimer = null;
+
+    // The inhouse session flips the game to in_progress, freezes the roster and
+    // records no-shows. It has no `currentSessionId`, so it must run first and
+    // independently of the tournament path below.
+    if (this.inhouseSession) {
+      await this.inhouseSession.onMatchStarted(Number(matchId));
     }
+
+    if (!this.currentSessionId) return;
+
+    await this.emitEvent({
+      type: 'game_started',
+      sessionId: this.currentSessionId,
+      dotaMatchId: Number(matchId),
+      timestamp: new Date().toISOString(),
+    });
   }
 
   // ─── Heartbeat ─────────────────────────────────────────────────────
