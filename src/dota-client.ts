@@ -86,6 +86,13 @@ export interface LobbyPlayerInfo {
   slot: number;
   team: 'radiant' | 'dire' | 'spectator' | 'unassigned';
   heroId?: number;
+  /**
+   * Steam persona name as reported by the GC.
+   *
+   * This is the only place a display name is available for an unlinked player,
+   * so it is what the Discord card and `!kick <name>` both depend on.
+   */
+  playerName?: string;
 }
 
 export interface LobbyChatMessage {
@@ -668,6 +675,7 @@ export class DotaClient extends EventEmitter {
         slot,
         team,
         heroId: member.hero_id ? Number(member.hero_id) : undefined,
+        playerName: member.name ? String(member.name) : undefined,
       };
     });
   }

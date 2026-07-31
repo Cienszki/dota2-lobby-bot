@@ -196,6 +196,46 @@ export interface InhouseGame {
   lastActivityAt: string;
   /** Set once the auto-publish nudge has fired, so it only fires once. */
   nudgedAt: string | null;
+
+  /**
+   * Denormalized slot picture, written by the worker session on every change.
+   *
+   * Discord and the website read this one record rather than reassembling the
+   * count from the event stream — which is what keeps "3 slots open" saying the
+   * same thing on every surface at the same moment.
+   */
+  slotSnapshot?: SlotSnapshot | null;
+
+  /** Last split proposed by `!shuffle`, so the card can show it. */
+  proposedTeams?: { radiant: string[]; dire: string[]; at: string } | null;
+
+  /** Filled by result ingestion once the match settles. */
+  result?: GameResult | null;
+}
+
+export interface SlotSnapshot {
+  inLobby: string[];
+  radiant: string[];
+  dire: string[];
+  unassigned: string[];
+  committed: number;
+  slotsOpen: number;
+  reserved: Array<{
+    discordId: string;
+    steamId32: string;
+    playerName: string | null;
+    expiresAt: string;
+  }>;
+  updatedAt: string;
+}
+
+export interface GameResult {
+  radiantWin: boolean;
+  durationSeconds: number;
+  /** False when the replay never parsed — awards will be empty. */
+  parsed: boolean;
+  awards: Array<{ id: string; steamId32: string; text: string }>;
+  ingestedAt: string;
 }
 
 /**

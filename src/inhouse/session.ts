@@ -54,6 +54,8 @@ export class InhouseSession {
 
   /** Guards against two overlapping member syncs interleaving their writes. */
   private syncing = false;
+  /** Serialized last-written slot snapshot, so unchanged states cost nothing. */
+  private lastSlotFingerprint = '';
 
   constructor(
     game: InhouseGame,
@@ -143,6 +145,7 @@ export class InhouseSession {
           steamId32: player.steamId32,
           side: player.team as TeamSide,
           slot: player.slot,
+          playerName: player.playerName ?? null,
         });
 
         if (isNew) {
@@ -261,23 +264,32 @@ export class InhouseSession {
   private async publishSlotState(): Promise<void> {
     const slots = await this.store.getSlots(this.game.id);
 
-    await this.store.updateGame(this.game.id, {
-      slotSnapshot: {
-        inLobby: slots.inLobby,
-        radiant: slots.radiant,
-        dire: slots.dire,
-        unassigned: slots.unassigned,
-        committed: slots.committed,
-        slotsOpen: slots.slotsOpen,
-        reserved: slots.pendingReservations.map((r) => ({
-          discordId: r.discordId,
-          steamId32: r.steamId32,
-          playerName: r.playerName,
-          expiresAt: r.expiresAt,
-        })),
-        updatedAt: new Date().toISOString(),
-      },
-    });
+    const snapshot = {
+      inLobby: slots.inLobby,
+      radiant: slots.radiant,
+      dire: slots.dire,
+      unassigned: slots.unassigned,
+      committed: slots.committed,
+      slotsOpen: slots.slotsOpen,
+      reserved: slots.pendingReservations.map((r) => ({
+        discordId: r.discordId,
+        steamId32: r.steamId32,
+        playerName: r.playerName,
+        expiresAt: r.expiresAt,
+      })),
+    };
+
+    // The GC re-sends the lobby on every trivial change (someone toggling ready,
+    // a hero preview, a spectator arriving). Writing unconditionally would mean
+    // a Firestore write and a Discord re-render per event, so compare first and
+    // write only when the slot picture a human would see has actually moved.
+    const fingerprint = JSON.stringify(snapshot);
+    if (fingerprint !== this.lastSlotFingerprint) {
+      this.lastSlotFingerprint = fingerprint;
+      await this.store.updateGame(this.game.id, {
+        slotSnapshot: { ...snapshot, updatedAt: new Date().toISOString() },
+      });
+    }
 
     // `ready` means ten humans are physically present. Reservations never
     // satisfy it — a reservation is not a player.

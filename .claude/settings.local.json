@@ -6,7 +6,10 @@
       "Bash(npm install *)",
       "Read(//Users/marta.kucz/.nvm/versions/**)",
       "Read(//usr/local/bin/**)",
-      "Bash(git commit -q -m 'feat\\(inhouse\\): worker-side inhouse system *)"
+      "Bash(git commit -q -m 'feat\\(inhouse\\): worker-side inhouse system *)",
+      "Bash(awk '{print $3}')",
+      "Bash(python3 -)",
+      "Bash(git commit -q -m 'feat\\(discord\\): inhouse Discord gateway *)"
     ]
   }
 }

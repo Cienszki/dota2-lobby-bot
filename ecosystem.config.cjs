@@ -35,5 +35,26 @@ module.exports = {
       error_file: './logs/manager-error.log',
       time: true,
     },
+    {
+      // The Discord gateway runs as exactly ONE process, separate from the
+      // workers. It must not be spawned by the manager: the manager runs one
+      // worker per Steam account, and N gateway connections would fight over
+      // the same interactions.
+      name: 'discord-gateway',
+      script: 'dist/discord/gateway.js',
+      cwd: __dirname,
+      interpreter: 'node',
+      instances: 1,
+      autorestart: true,
+      watch: false,
+      max_memory_restart: '256M',
+      restart_delay: 5000,
+      env: {
+        NODE_ENV: 'production',
+      },
+      out_file: './logs/discord-out.log',
+      error_file: './logs/discord-error.log',
+      time: true,
+    },
   ],
 };

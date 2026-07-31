@@ -29,7 +29,15 @@ RUN npm install --save-dev typescript \
 # Remove dev source to keep image lean
 RUN rm -rf src/
 
-# The manager spawns worker child processes using the compiled dist/index.js
 ENV NODE_ENV=production
 
-CMD ["node", "dist/manager.js"]
+# One image, two roles. Deploy it twice and set PROCESS_ROLE per service:
+#
+#   PROCESS_ROLE=manager  (default) — spawns one lobby worker per Steam account
+#   PROCESS_ROLE=discord            — the single Discord gateway
+#
+# The gateway must NOT run inside the manager: the manager scales with Steam
+# accounts, and N gateway connections would fight over the same interactions.
+ENV PROCESS_ROLE=manager
+
+CMD ["sh", "-c", "if [ \"$PROCESS_ROLE\" = \"discord\" ]; then node dist/discord/gateway.js; else node dist/manager.js; fi"]

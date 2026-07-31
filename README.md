@@ -1,7 +1,55 @@
 // bot-worker/README.md
-# Dota 2 Lobby Bot Worker
+# Dota 2 Lobby Bot
 
-This is a **standalone Node.js process** that runs a Dota 2 game client to manage lobby creation, player management, and match lifecycle.
+Two processes that together run Dota 2 lobbies for dota2inhouse.pl:
+
+| Process | Entry point | Scale | Talks to |
+|---|---|---|---|
+| **Lobby worker** | `src/index.ts`, spawned by `src/manager.ts` | one per Steam account | Steam + Dota 2 GC, Firestore |
+| **Discord gateway** | `src/discord/gateway.ts` | exactly one | Discord, Firestore |
+
+They handle two kinds of session:
+
+- **Tournament matches** — fixed teams, auto-kick of uninvited players, late
+  timer and forfeit voting. Driven by the Next.js orchestrator.
+- **Inhouses** — open 5v5 games anyone can join, with reservations, publishing,
+  an attendance ledger and a lobby chat command surface. Driven by the Discord
+  gateway and the website.
+
+The distinction is carried by `settings.mode`. Tournament behaviour is unchanged
+by the inhouse work.
+
+**The Discord bot never talks to Steam.** It owns interactions and rendering;
+game state lives in Firestore; lobby workers are executors behind a command
+queue. That is what lets either process restart mid-game without dropping a
+lobby.
+
+## Inhouse documentation
+
+- [`docs/inhouse-data-model.md`](docs/inhouse-data-model.md) — Firestore
+  collections, required composite indexes, Steam account leasing
+- [`docs/worker-api.md`](docs/worker-api.md) — command and event contract, chat
+  commands, slot accounting
+- [`docs/admin-panel-notes.md`](docs/admin-panel-notes.md) — what the website's
+  admin panel must provide, and what is blocked until it does
+
+### Running the Discord gateway
+
+```bash
+npm run discord           # dev
+npm run build && npm run discord:built   # production
+```
+
+It needs its own service in Railway/PM2 — do **not** add it to the manager,
+which spawns one process per Steam account.
+
+### Before the first inhouse
+
+1. Set `leagueId` in `inhouseConfig/global`. Without it the match isn't publicly
+   retrievable, so attendance, match pages and awards all stay empty.
+2. Populate `inhouseConfig/admins` with both Discord and Steam IDs. It fails
+   closed, so in-lobby `!kick` / `!ban` won't work until it exists.
+3. Create the composite indexes listed in the data model doc.
 
 ## Architecture
 
