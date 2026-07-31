@@ -16,6 +16,7 @@
 // without dropping a lobby.
 
 import dotenv from 'dotenv';
+
 dotenv.config();
 
 import {
@@ -42,7 +43,7 @@ import { InhouseWatcher } from './watcher.js';
 import { Scheduler } from './scheduler.js';
 import { registerCommands } from './commands.js';
 import { HUB_BUTTON_ID } from './interactions.js';
-import { logger } from '../logger.js';
+import { logger } from '@dota2inhouse/core';
 
 async function main(): Promise<void> {
   const config = loadConfig();

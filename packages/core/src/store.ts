@@ -44,7 +44,7 @@ import type {
 } from './types.js';
 import { PLAYING_SIDES, isTerminal } from './types.js';
 import { resolveSettings } from './settings.js';
-import { logger } from '../logger.js';
+import { logger } from './logger.js';
 
 export const COLLECTIONS = {
   games: 'inhouseGames',

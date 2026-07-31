@@ -9,13 +9,14 @@
 // 5. Sends periodic heartbeats
 
 import dotenv from 'dotenv';
+
 dotenv.config();
 
 import { initFirebase } from './firebase.js';
 import { DotaClient } from './dota-client.js';
 import { CommandHandler } from './command-handler.js';
 import { EventBridge } from './event-emitter.js';
-import { logger } from './logger.js';
+import { logger } from '@dota2inhouse/core';
 
 interface BotAccountData {
   username: string;

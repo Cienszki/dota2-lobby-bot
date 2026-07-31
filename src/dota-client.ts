@@ -34,8 +34,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { EventEmitter } from 'events';
-import { logger } from './logger.js';
-
+import { logger } from '@dota2inhouse/core';
 // Path for persisting the Steam sentry file
 const SENTRY_PATH = path.join(process.cwd(), '.steam-sentry');
 

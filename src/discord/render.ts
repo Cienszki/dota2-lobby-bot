@@ -20,9 +20,8 @@ import {
   EmbedBuilder,
   type APIEmbedField,
 } from 'discord.js';
-import type { InhouseGame, Membership } from '../inhouse/types.js';
-import { LOBBY_CAPACITY } from '../inhouse/store.js';
-import { GAME_MODE_NAMES, SERVER_REGION_NAMES } from '../inhouse/settings.js';
+import { GAME_MODE_NAMES, LOBBY_CAPACITY, SERVER_REGION_NAMES } from '@dota2inhouse/core';
+import type { InhouseGame, Membership } from '@dota2inhouse/core';
 
 /** Discord green / blurple / grey, used consistently across both surfaces. */
 const COLOR_OPEN = 0x57f287;

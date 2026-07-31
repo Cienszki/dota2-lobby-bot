@@ -12,7 +12,7 @@
 // Only votes from the OPPOSING (present) team's expected Steam32 IDs are counted.
 // The voting window is configurable (default 60s). Need N/5 votes to trigger forfeit.
 
-import { logger } from './logger.js';
+import { logger } from '@dota2inhouse/core';
 
 export interface LateTimerConfig {
   /** ISO timestamp of the scheduled match start */

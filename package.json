@@ -3,20 +3,25 @@
   "version": "1.0.0",
   "description": "Dota 2 lobby bot worker process for dota2inhouse.pl",
   "main": "src/index.ts",
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "start": "tsx src/index.ts",
     "manager": "tsx src/manager.ts",
     "discord": "tsx src/discord/gateway.ts",
     "dev": "tsx watch src/index.ts",
     "dev:discord": "tsx watch src/discord/gateway.ts",
-    "build": "tsc",
-    "typecheck": "tsc --noEmit",
+    "build:core": "npm run build --workspace @dota2inhouse/core",
+    "build": "npm run build:core && tsc",
+    "typecheck": "npm run build:core && tsc --noEmit",
     "start:built": "node dist/index.js",
     "manager:built": "node dist/manager.js",
     "discord:built": "node dist/discord/gateway.js",
-    "lint": "eslint src/"
+    "lint": "eslint src/ packages/core/src/"
   },
   "dependencies": {
+    "@dota2inhouse/core": "*",
     "discord.js": "^14.16.0",
     "dota2": "6.2.0",
     "dotenv": "^16.4.0",

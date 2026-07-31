@@ -7,11 +7,8 @@
 // caller renders — nothing here talks to Discord.
 
 import type { Firestore } from 'firebase-admin/firestore';
-import type { InhouseGame } from '../inhouse/types.js';
-import { InhouseStore, LOBBY_CAPACITY } from '../inhouse/store.js';
-import { resolveSettings } from '../inhouse/settings.js';
-import { leaseAccount, releaseAccount } from '../inhouse/lease.js';
-import { logger } from '../logger.js';
+import { InhouseStore, LOBBY_CAPACITY, leaseAccount, logger, releaseAccount, resolveSettings } from '@dota2inhouse/core';
+import type { InhouseGame } from '@dota2inhouse/core';
 
 export type JoinOutcome =
   | { kind: 'reserved'; game: InhouseGame; expiresAt: string; slotsOpen: number }

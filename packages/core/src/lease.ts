@@ -10,7 +10,7 @@
 // worker cannot strand an account forever.
 
 import type { Firestore } from 'firebase-admin/firestore';
-import { logger } from '../logger.js';
+import { logger } from './logger.js';
 
 const BOT_ACCOUNTS = 'botAccounts';
 

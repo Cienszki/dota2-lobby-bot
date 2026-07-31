@@ -1,7 +1,14 @@
 // bot-worker/README.md
 # Dota 2 Lobby Bot
 
-Two processes that together run Dota 2 lobbies for dota2inhouse.pl:
+An npm workspace containing the shared domain package and two processes that
+together run Dota 2 lobbies for dota2inhouse.pl:
+
+```
+packages/core/     @dota2inhouse/core — shared with the website (separate repo)
+src/               the bot: Discord gateway + Steam/Dota lobby workers
+```
+
 
 | Process | Entry point | Scale | Talks to |
 |---|---|---|---|
@@ -24,8 +31,23 @@ game state lives in Firestore; lobby workers are executors behind a command
 queue. That is what lets either process restart mid-game without dropping a
 lobby.
 
+## Building
+
+```bash
+npm install          # installs both workspaces
+npm run build        # builds @dota2inhouse/core, then the bot against it
+npm run typecheck
+```
+
+The bot imports the shared logic as `@dota2inhouse/core`, resolved through the
+workspace symlink. **Core must be built before the bot** — `npm run build`
+handles the ordering; if you run `npx tsc` directly, run `npm run build:core`
+first.
+
 ## Inhouse documentation
 
+- [`packages/core/README.md`](packages/core/README.md) — the shared package:
+  what's in it, why, and how the website installs it
 - [`docs/website-integration.md`](docs/website-integration.md) — **start here if
   you're building the website.** Full spec: invariants, auth, every surface,
   the admin panel, deployment, build order

@@ -12,9 +12,8 @@
 //   2. Discord Join button handler → src/discord/interactions.ts
 //   3. Website API                 → the Next.js app (out of this repo)
 
-import type { InhouseStore } from './store.js';
-import type { ModerationRecord } from './types.js';
-import { logger } from '../logger.js';
+import { logger } from '@dota2inhouse/core';
+import type { InhouseStore, ModerationRecord } from '@dota2inhouse/core';
 
 export interface BanGuardHooks {
   /** Remove the player from the Dota lobby. */

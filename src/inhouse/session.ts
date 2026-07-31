@@ -14,13 +14,10 @@
 // or the website all converge on the same state change.
 
 import type { DotaClient, LobbyChatMessage, LobbyPlayerInfo } from '../dota-client.js';
-import type { InhouseGame, ResolvedSettings, TeamSide } from './types.js';
-import { InhouseStore, LOBBY_CAPACITY } from './store.js';
+import { InhouseStore, LOBBY_CAPACITY, ingestMatchResult, issueLinkCode, logger } from '@dota2inhouse/core';
+import type { InhouseGame, ResolvedSettings, TeamSide } from '@dota2inhouse/core';
 import { BanGuard } from './ban-guard.js';
 import { LobbyCommandRouter, type CommandHooks } from './chat-commands.js';
-import { issueLinkCode } from './link-codes.js';
-import { ingestMatchResult } from './attendance.js';
-import { logger } from '../logger.js';
 
 export type EmitEvent = (event: Record<string, unknown>) => Promise<void>;
 

@@ -12,22 +12,29 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-# Copy package files first for layer caching
+# Copy every manifest first, for layer caching. The workspace package's
+# package.json must be present before `npm ci`, or npm cannot resolve the
+# `@dota2inhouse/core` workspace link and installs a broken tree.
 COPY package.json package-lock.json ./
+COPY packages/core/package.json ./packages/core/
 
 RUN npm ci --omit=dev
 
-# Copy source and tsconfig
+# Copy source and tsconfigs
 COPY tsconfig.json ./
+COPY packages/ ./packages/
 COPY src/ ./src/
 
-# Build TypeScript → dist/
+# Build the shared package first — the bot's tsc run resolves
+# @dota2inhouse/core through its `types` field, which points at dist/.
 RUN npm install --save-dev typescript \
+    && npm run build --workspace @dota2inhouse/core \
     && npx tsc \
     && npm uninstall typescript
 
-# Remove dev source to keep image lean
-RUN rm -rf src/
+# Drop TypeScript sources, keeping the built package (node_modules/@dota2inhouse
+# /core is a symlink into packages/core, so its dist/ must survive).
+RUN rm -rf src/ packages/core/src packages/core/tsconfig.json
 
 ENV NODE_ENV=production
 

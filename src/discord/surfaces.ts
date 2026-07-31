@@ -20,11 +20,10 @@ import {
   type Message,
   type TextChannel,
 } from 'discord.js';
-import type { InhouseGame, Membership } from '../inhouse/types.js';
-import type { InhouseStore } from '../inhouse/store.js';
+import { logger } from '@dota2inhouse/core';
+import type { InhouseGame, InhouseStore, Membership } from '@dota2inhouse/core';
 import type { DiscordConfig } from './config.js';
 import { renderGameCard, renderHostPanel, publishAnnouncement } from './render.js';
-import { logger } from '../logger.js';
 
 /** Discord error codes we treat as "the message is gone, stop trying". */
 const GONE_CODES = new Set([10008 /* Unknown Message */, 10003 /* Unknown Channel */]);

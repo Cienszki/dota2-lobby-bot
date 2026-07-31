@@ -20,10 +20,9 @@ import { EmbedBuilder } from 'discord.js';
 import type { GameService } from './game-service.js';
 import type { SurfaceManager } from './surfaces.js';
 import type { DiscordModeration } from './moderation.js';
-import type { InhouseGame, ModerationRecord } from '../inhouse/types.js';
-import { isTerminal } from '../inhouse/types.js';
+import { isTerminal, logger } from '@dota2inhouse/core';
+import type { InhouseGame, ModerationRecord } from '@dota2inhouse/core';
 import { renderPublishNudge } from './render.js';
-import { logger } from '../logger.js';
 
 export class InhouseWatcher {
   private unsubscribes: Array<() => void> = [];

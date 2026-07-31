@@ -14,13 +14,9 @@
 // token. Anything that isn't a known command is ignored silently — players talk
 // to each other in here.
 
-import type { InhouseGame, CommandTier, ResolvedSettings, SlotCounts } from './types.js';
-import { InhouseStore, LOBBY_CAPACITY } from './store.js';
-import { parseSettingCommand, formatSettings, CHANGEABLE_SETTINGS } from './settings.js';
-import { shuffle } from './balance.js';
+import { CHANGEABLE_SETTINGS, InhouseStore, LOBBY_CAPACITY, formatSettings, logger, parseSettingCommand, shuffle } from '@dota2inhouse/core';
+import type { CommandTier, InhouseGame, ResolvedSettings, SlotCounts } from '@dota2inhouse/core';
 import { captains, coin, formatRecord, roll, wisdom, type CommunityRecord } from './fun.js';
-import { logger } from '../logger.js';
-
 // ─── Context and hooks ───────────────────────────────────────────────────────
 
 export interface CommandContext {

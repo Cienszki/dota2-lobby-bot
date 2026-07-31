@@ -129,30 +129,53 @@ Consequences worth internalising:
 - **Ordering is not guaranteed across processes.** Don't build logic that
   assumes your write lands before the bot's.
 
-### 1.1 Strongly recommended: extract a shared package
+### 1.1 Use the shared package — don't reimplement
 
-Several pieces of logic are **safety-critical and must be replicated exactly**
-if you reimplement them:
+The domain logic is published as **`@dota2inhouse/core`**
+([source](../packages/core), [readme](../packages/core/README.md)). Use it.
 
-- reservation creation (race safety — [5.3](#53-creating-a-reservation-race-critical))
-- ban record creation (the enforcement index — [9.5](#95-moderation))
-- slot accounting (the double-count fix — [4.4](#44-slot-accounting))
+Three pieces of logic are safety-critical and must stay identical across both
+halves. Reimplementing any of them produces bugs that only appear under load:
 
-Getting any of these subtly wrong produces bugs that only appear under load, on
-a busy evening, in front of everyone.
+| Function | What breaks if it drifts |
+|---|---|
+| `InhouseStore.createReservation` | Overbooking — three people press Join at 9/10 and all three get a slot. |
+| `InhouseStore.createModerationRecord` | A ban that silently doesn't enforce, because the index entries weren't written. |
+| `InhouseStore.computeSlots` | A web joiner counted twice, so the lobby looks full at nine. |
 
-The cheapest fix is to publish `src/inhouse/` from this repo as a private npm
-package (`@dota2inhouse/core`) and depend on it from the website. It has no
-Discord or Steam dependencies — only `firebase-admin` and the logger. Roughly:
+Install:
 
 ```
-src/inhouse/{types,settings,store,balance,attendance,steam-api,link-codes,fun}.ts
+# .npmrc
+@dota2inhouse:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}
 ```
 
-`session.ts`, `ban-guard.ts` and `chat-commands.ts` are worker-only; leave them.
+```bash
+npm install @dota2inhouse/core firebase-admin
+```
 
-If you don't do this, every algorithm below is spelled out in full — but you are
-now maintaining two copies of code where a divergence is a production incident.
+`firebase-admin` is a peer dependency — you own the Firestore connection and
+pass it in, so one app never initialises two SDK instances against the same
+project.
+
+```ts
+import { InhouseStore, resolveSettings, leaseAccount, LOBBY_CAPACITY } from '@dota2inhouse/core';
+const store = new InhouseStore(getFirestore());
+```
+
+`setLogSink()` routes the package's logging into your own stack.
+
+What it gives you: domain types, settings resolution, the full `InhouseStore`,
+Steam account leasing, result ingestion (`ingestMatchResult`, `backfillOnLink`),
+award selection, link codes.
+
+What it deliberately omits, because it needs a live Dota connection:
+`ban-guard.ts`, `chat-commands.ts`, `session.ts`, `fun.ts`.
+
+**The algorithms below are still spelled out in full** — read them to understand
+what the package is doing on your behalf, and as a reference if you ever need to
+port to another language. But call the package; don't retype them.
 
 ---
 

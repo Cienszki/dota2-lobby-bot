@@ -12,11 +12,10 @@
 // admin notice states exactly what the ban does and does not achieve.
 
 import { EmbedBuilder, type Client } from 'discord.js';
-import type { InhouseStore } from '../inhouse/store.js';
-import type { ModerationRecord } from '../inhouse/types.js';
+import { logger } from '@dota2inhouse/core';
+import type { InhouseStore, ModerationRecord } from '@dota2inhouse/core';
 import type { DiscordConfig } from './config.js';
 import type { SurfaceManager } from './surfaces.js';
-import { logger } from '../logger.js';
 
 export class DiscordModeration {
   constructor(

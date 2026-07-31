@@ -17,11 +17,11 @@
 import { spawn, type ChildProcess } from 'child_process';
 import path from 'path';
 import dotenv from 'dotenv';
+
 dotenv.config();
 
 import { initFirebase } from './firebase.js';
-import { logger } from './logger.js';
-
+import { logger } from '@dota2inhouse/core';
 // Detect whether we're running compiled JS (dist/) or source via tsx (src/)
 const runningAsBuilt = __filename.endsWith('.js');
 const workerDir = path.dirname(__filename);    // dist/ or src/

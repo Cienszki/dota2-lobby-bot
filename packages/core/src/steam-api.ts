@@ -17,7 +17,7 @@
 // Losing OpenDota degrades the recap. Losing this loses the ledger, so it is
 // retried harder and failures are logged loudly.
 
-import { logger } from '../logger.js';
+import { logger } from './logger.js';
 
 const STEAM_API_BASE =
   process.env.STEAM_API_BASE_URL || 'https://api.steampowered.com/IDOTA2Match_570';

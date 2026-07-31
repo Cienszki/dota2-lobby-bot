@@ -14,11 +14,8 @@
 import type { Firestore } from 'firebase-admin/firestore';
 import type { DotaClient } from './dota-client.js';
 import type { EventBridge } from './event-emitter.js';
-import { InhouseStore } from './inhouse/store.js';
+import { InhouseStore, ingestMatchResult, logger, resolveSettings } from '@dota2inhouse/core';
 import { InhouseSession } from './inhouse/session.js';
-import { resolveSettings } from './inhouse/settings.js';
-import { ingestMatchResult } from './inhouse/attendance.js';
-import { logger } from './logger.js';
 
 interface BotCommand {
   type: string;

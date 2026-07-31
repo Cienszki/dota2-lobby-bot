@@ -12,7 +12,7 @@
 //   - the chat response for `!shuffle` never mentions balance or fairness
 
 import type { InhouseStore } from './store.js';
-import { logger } from '../logger.js';
+import { logger } from './logger.js';
 
 /** Starting rating for a player nobody has data on. */
 export const DEFAULT_RATING = 1000;

@@ -10,7 +10,7 @@
 // since a visible moderation trail is its own kind of drama (§2).
 
 import { REST, Routes, SlashCommandBuilder } from 'discord.js';
-import { logger } from '../logger.js';
+import { logger } from '@dota2inhouse/core';
 
 export const COMMANDS = [
   new SlashCommandBuilder()

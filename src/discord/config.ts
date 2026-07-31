@@ -5,7 +5,7 @@
 // A gateway that boots with a missing channel ID and only discovers it when the
 // first host presses Publish is worse than one that refuses to start.
 
-import { logger } from '../logger.js';
+import { logger } from '@dota2inhouse/core';
 
 export interface DiscordConfig {
   token: string;

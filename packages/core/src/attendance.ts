@@ -29,14 +29,14 @@
 import type { InhouseStore } from './store.js';
 import type { AttendanceRecord, InhouseGame } from './types.js';
 import { applyMatchResult } from './balance.js';
-import { selectAwards, type Award } from './fun.js';
+import { selectAwards, type Award } from './awards.js';
 import {
   abandoned,
   sideFromSlot as steamSideFromSlot,
   waitForMatchDetails,
   type SteamMatchDetails,
 } from './steam-api.js';
-import { logger } from '../logger.js';
+import { logger } from './logger.js';
 
 const OPENDOTA_BASE = process.env.OPENDOTA_BASE_URL || 'https://api.opendota.com/api';
 

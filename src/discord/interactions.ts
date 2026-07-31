@@ -20,8 +20,7 @@ import type { GameService } from './game-service.js';
 import type { SurfaceManager } from './surfaces.js';
 import type { DiscordConfig } from './config.js';
 import { ACTIONS, customId, parseCustomId, renderLinkOffer } from './render.js';
-import { LOBBY_CAPACITY } from '../inhouse/store.js';
-import { logger } from '../logger.js';
+import { LOBBY_CAPACITY, logger } from '@dota2inhouse/core';
 
 /** Ephemeral reply helper — these are all "only you can see this". */
 const priv = (content: string): { content: string; flags: MessageFlags.Ephemeral } => ({

@@ -21,8 +21,8 @@
 import type { Firestore } from 'firebase-admin/firestore';
 import type { GameService } from './game-service.js';
 import type { SurfaceManager } from './surfaces.js';
-import type { InhouseGame } from '../inhouse/types.js';
-import { logger } from '../logger.js';
+import { logger } from '@dota2inhouse/core';
+import type { InhouseGame } from '@dota2inhouse/core';
 
 /**
  * A recurring slot, stored in `inhouseConfig/schedule` as `{ slots: [...] }`.

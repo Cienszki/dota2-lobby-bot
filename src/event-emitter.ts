@@ -5,7 +5,7 @@ import type { Firestore } from 'firebase-admin/firestore';
 import type { DotaClient, LobbyPlayerInfo, LobbyChatMessage, TeamSlotValidation } from './dota-client.js';
 import type { InhouseSession } from './inhouse/session.js';
 import { LateTimer, type LateTimerConfig } from './late-timer.js';
-import { logger } from './logger.js';
+import { logger } from '@dota2inhouse/core';
 
 interface CustomBotCommand {
   trigger: string;

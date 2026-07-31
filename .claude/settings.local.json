@@ -18,7 +18,13 @@
       "Bash(git commit -q -m 'fix\\(inhouse\\): use the GC lobby teardown as the match-end signal *)",
       "Bash(sed -n '/export const COLLECTIONS/,/} as const;/p' src/inhouse/store.ts)",
       "Bash(sed -n '/const game: InhouseGame = {/,/};/p' src/inhouse/store.ts)",
-      "Bash(git commit -q -m 'docs: website integration guide *)"
+      "Bash(git commit -q -m 'docs: website integration guide *)",
+      "Bash(cd /Users/marta.kucz/bot/dota2-lobby-bot *)",
+      "Bash(sed -i '' \"s|from '\\\\.\\\\./logger\\\\.js'|from './logger.js'|g\" packages/core/src/*.ts)",
+      "Bash(sed -i '' \"s|from '\\\\./fun\\\\.js'|from './awards.js'|g\" packages/core/src/*.ts)"
+    ],
+    "additionalDirectories": [
+      "/private/tmp"
     ]
   }
 }
