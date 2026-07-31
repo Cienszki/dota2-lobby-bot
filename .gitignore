@@ -1,0 +1,14 @@
+node_modules/
+dist/
+logs/
+
+# Secrets and local config
+.env
+.env.local
+
+# Steam sentry file — written at first login, machine-specific
+.steam-sentry
+
+# OS noise
+.DS_Store
+*.log

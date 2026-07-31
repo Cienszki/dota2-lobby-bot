@@ -9,7 +9,13 @@
       "Bash(git commit -q -m 'feat\\(inhouse\\): worker-side inhouse system *)",
       "Bash(awk '{print $3}')",
       "Bash(python3 -)",
-      "Bash(git commit -q -m 'feat\\(discord\\): inhouse Discord gateway *)"
+      "Bash(git commit -q -m 'feat\\(discord\\): inhouse Discord gateway *)",
+      "Bash(curl -sI https://nodejs.org/dist/index.json)",
+      "Bash(sudo -n true)",
+      "Bash(sysctl -n hw.optional.arm64)",
+      "Bash(sysctl -n machdep.cpu.brand_string)",
+      "Bash(git check-ignore *)",
+      "Bash(git commit -q -m 'fix\\(inhouse\\): use the GC lobby teardown as the match-end signal *)"
     ]
   }
 }

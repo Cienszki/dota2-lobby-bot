@@ -232,9 +232,21 @@ export interface SlotSnapshot {
 export interface GameResult {
   radiantWin: boolean;
   durationSeconds: number;
-  /** False when the replay never parsed — awards will be empty. */
+  /**
+   * False until OpenDota's parsed replay data arrives, and permanently false
+   * for a match that never parses. Only the awards depend on it — the result
+   * itself comes from the Steam Web API and is always present.
+   */
   parsed: boolean;
   awards: Array<{ id: string; steamId32: string; text: string }>;
+  /**
+   * Steam IDs with `leaver_status >= 2`.
+   *
+   * Surfaced to hosts and admins only, never publicly — this is the one
+   * reliable signal for "made nine other people waste an hour", and it is
+   * moderation input, not a stat.
+   */
+  abandoners?: string[];
   ingestedAt: string;
 }
 

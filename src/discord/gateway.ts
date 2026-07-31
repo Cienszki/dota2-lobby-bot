@@ -28,6 +28,7 @@ import {
   Events,
   GatewayIntentBits,
   Partials,
+  type Message,
   type TextChannel,
 } from 'discord.js';
 
@@ -117,12 +118,19 @@ async function ensureHubButton(client: Client, channelId: string): Promise<void>
 
     const textChannel = channel as TextChannel;
     const recent = await textChannel.messages.fetch({ limit: 50 });
+    // discord.js v14.16+ types `components` as a union of top-level component
+    // kinds, only some of which nest children, so both levels need narrowing.
+    const carriesHubButton = (message: Message): boolean =>
+      message.components.some(
+        (row) =>
+          'components' in row &&
+          row.components.some(
+            (component) => 'customId' in component && component.customId === HUB_BUTTON_ID
+          )
+      );
+
     const existing = recent.find(
-      (message) =>
-        message.author.id === client.user?.id &&
-        message.components.some((row) =>
-          row.components.some((component) => 'customId' in component && component.customId === HUB_BUTTON_ID)
-        )
+      (message) => message.author.id === client.user?.id && carriesHubButton(message)
     );
 
     if (existing) {

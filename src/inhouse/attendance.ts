@@ -1,24 +1,41 @@
 // src/inhouse/attendance.ts
 // Result ingestion (§12) — the ledger the whole social layer rests on.
 //
-// `match_ended` gives us a match ID. OpenDota is polled until the match is
-// parsed, then we write the attendance ledger, generate the silly awards, and
-// update the hidden balance rating.
+// The lobby being torn down by the GC is the match-end signal (this is what the
+// tournament flow has always used). From there, two sources with different jobs:
 //
-// Two things are load-bearing here:
+//   1. **Steam Web API** — winner, duration, roster, heroes. Available within a
+//      minute or two of the match ending. This writes the attendance ledger,
+//      updates player counters and moves the hidden balance rating. Everything
+//      that matters is done at this point and the game is `finished`.
+//
+//   2. **OpenDota** — courier deaths, time spent dead, tangos bought. Only
+//      exists once the replay parses, which can lag by a long time and may
+//      never happen. Used *solely* for the silly awards, and folded into the
+//      game document whenever it turns up.
+//
+// Splitting them this way means a slow or missing OpenDota parse costs you a
+// few jokes on the recap, not the ledger.
+//
+// Two things are load-bearing:
 //
 //  - **Attendance derives from the match, not from signups.** Signing up isn't
 //    playing. Someone who reserved a slot and never entered the lobby gets no
 //    credit; someone who walked in without ever pressing Join does.
 //
-//  - **Ingestion is eventually consistent, not synchronous.** OpenDota lags,
-//    sometimes by many minutes, and a match may never parse at all. This is a
-//    retrying job with a give-up point, not a blocking call.
+//  - **Ingestion is eventually consistent, not synchronous.** It is a retrying
+//    job with a give-up point, never a blocking call.
 
 import type { InhouseStore } from './store.js';
 import type { AttendanceRecord, InhouseGame } from './types.js';
 import { applyMatchResult } from './balance.js';
 import { selectAwards, type Award } from './fun.js';
+import {
+  abandoned,
+  sideFromSlot as steamSideFromSlot,
+  waitForMatchDetails,
+  type SteamMatchDetails,
+} from './steam-api.js';
 import { logger } from '../logger.js';
 
 const OPENDOTA_BASE = process.env.OPENDOTA_BASE_URL || 'https://api.opendota.com/api';
@@ -71,17 +88,15 @@ export async function fetchMatch(matchId: number): Promise<OpenDotaMatch | null>
 }
 
 export interface IngestOptions {
-  /** Give up after this long. Default 30 minutes. */
+  /** Give up waiting for the Steam API after this long. Default 20 minutes. */
   maxWaitMs?: number;
-  /** Delay between polls. Default 60s, backing off to 5 min. */
+  /** First poll delay. Default 15s, backing off to 2 min. */
   initialDelayMs?: number;
   /**
-   * Wait for a *parsed* match (version != null) before writing awards.
-   * The ledger itself only needs the unparsed summary, so this never blocks
-   * attendance — it just means awards may be skipped on a match that never
-   * parses.
+   * Also chase OpenDota for the parsed data the silly awards need.
+   * Default true. Runs in the background and never delays the ledger.
    */
-  preferParsed?: boolean;
+  fetchAwards?: boolean;
 }
 
 export interface IngestResult {
@@ -91,11 +106,16 @@ export interface IngestResult {
   awards: Award[];
   radiantWin: boolean;
   durationSeconds: number;
+  /** True once OpenDota's parsed data has been folded in. */
   parsed: boolean;
+  /** Steam IDs that abandoned the match, for the host and admins only. */
+  abandoners: string[];
 }
 
 /**
- * Poll OpenDota until the match appears, then write everything derived from it.
+ * Resolve a finished match and write everything derived from it.
+ *
+ * Called when the GC tears the lobby down, which is the match-end signal.
  *
  * Safe to call more than once for the same game: the ledger write is keyed on
  * (gameId, steamId32) and a pre-check short-circuits a completed ingestion, so
@@ -107,59 +127,50 @@ export async function ingestMatchResult(
   matchId: number,
   options: IngestOptions = {}
 ): Promise<IngestResult | null> {
-  const maxWaitMs = options.maxWaitMs ?? 30 * 60_000;
-  const preferParsed = options.preferParsed ?? true;
-  let delay = options.initialDelayMs ?? 60_000;
-
   if (await store.hasAttendance(game.id)) {
     logger.info(`Attendance for game ${game.id} already written — skipping ingestion`);
     return null;
   }
 
-  const deadline = Date.now() + maxWaitMs;
-  let match: OpenDotaMatch | null = null;
-  let sawUnparsed: OpenDotaMatch | null = null;
+  const details = await waitForMatchDetails(matchId, {
+    maxWaitMs: options.maxWaitMs ?? 20 * 60_000,
+    initialDelayMs: options.initialDelayMs ?? 15_000,
+  });
 
-  while (Date.now() < deadline) {
-    match = await fetchMatch(matchId);
-
-    if (match) {
-      const parsed = match.version !== null && match.version !== undefined;
-      if (parsed || !preferParsed) break;
-
-      // Keep the unparsed copy: if the replay never parses we still want the
-      // attendance ledger, which needs nothing beyond the player list.
-      sawUnparsed = match;
-      match = null;
-    }
-
-    await sleep(Math.min(delay, Math.max(0, deadline - Date.now())));
-    delay = Math.min(delay * 1.5, 5 * 60_000);
-  }
-
-  const finalMatch = match ?? sawUnparsed;
-  if (!finalMatch) {
-    logger.error(`Gave up ingesting match ${matchId} for game ${game.id} after ${maxWaitMs}ms`);
+  if (!details) {
+    logger.error(`Could not resolve match ${matchId} for game ${game.id}`);
     await store.transitionState(game.id, 'abandoned', { endReason: 'match result never arrived' });
     return null;
   }
 
-  return writeMatchResult(store, game, finalMatch);
+  const result = await writeMatchResult(store, game, details);
+
+  // Awards are cosmetic and OpenDota is slow, so this is deliberately detached:
+  // the ledger, the counters and the balance rating are already committed.
+  if (options.fetchAwards !== false) {
+    void backfillAwards(store, game.id, matchId).catch((error) => {
+      logger.warn(`Award backfill failed for game ${game.id}: ${String(error)}`);
+    });
+  }
+
+  return result;
 }
 
-/** The write half of ingestion, split out so it can be driven from a webhook too. */
+/**
+ * The write half of ingestion, split out so it can be driven from a webhook or
+ * an admin re-run.
+ */
 export async function writeMatchResult(
   store: InhouseStore,
   game: InhouseGame,
-  match: OpenDotaMatch
+  match: SteamMatchDetails
 ): Promise<IngestResult> {
-  const parsed = match.version !== null && match.version !== undefined;
   const playedOn = new Date(match.start_time * 1000).toISOString().slice(0, 10);
 
-  // ── Attendance ledger ──
   const records: AttendanceRecord[] = [];
   const radiant: string[] = [];
   const dire: string[] = [];
+  const abandoners: string[] = [];
 
   for (const player of match.players) {
     // Anonymous / private profiles come through as account_id 0 or absent. They
@@ -168,8 +179,9 @@ export async function writeMatchResult(
     if (!player.account_id) continue;
 
     const steamId32 = String(player.account_id);
-    const side = sideFromSlot(player.player_slot);
+    const side = steamSideFromSlot(player.player_slot);
     (side === 'radiant' ? radiant : dire).push(steamId32);
+    if (abandoned(player)) abandoners.push(steamId32);
 
     const linked = await store.findPlayerBySteamId(steamId32);
     records.push({
@@ -199,26 +211,15 @@ export async function writeMatchResult(
   // ── Hidden balance rating ──
   await applyMatchResult(store, radiant, dire, match.radiant_win);
 
-  // ── Silly awards ──
-  const awards = parsed
-    ? selectAwards(
-        match.players
-          .filter((p) => p.account_id)
-          .map((p) => ({
-            steamId32: String(p.account_id),
-            name: p.personaname || String(p.account_id),
-            data: p,
-          }))
-      )
-    : [];
-
   await store.updateGame(game.id, {
     dotaMatchId: match.match_id,
     result: {
       radiantWin: match.radiant_win,
       durationSeconds: match.duration,
-      parsed,
-      awards,
+      // Awards arrive later, if the replay parses at all.
+      parsed: false,
+      awards: [],
+      abandoners,
       ingestedAt: new Date().toISOString(),
     },
   });
@@ -226,18 +227,66 @@ export async function writeMatchResult(
 
   logger.info(
     `Ingested match ${match.match_id} for game ${game.id}: ` +
-      `${records.length} attendance rows, ${awards.length} awards, parsed=${parsed}`
+      `${records.length} attendance rows, ${abandoners.length} abandon(s)`
   );
 
   return {
     gameId: game.id,
     matchId: match.match_id,
     attendance: records,
-    awards,
+    awards: [],
     radiantWin: match.radiant_win,
     durationSeconds: match.duration,
-    parsed,
+    parsed: false,
+    abandoners,
   };
+}
+
+/**
+ * Chase OpenDota for the parsed replay and fold the silly awards in.
+ *
+ * Entirely optional. Every metric the awards use — couriers lost, time spent
+ * dead, tangos bought — only exists after the replay parses, and plenty of
+ * matches never do. Nothing waits on this and nothing breaks without it.
+ */
+export async function backfillAwards(
+  store: InhouseStore,
+  gameId: string,
+  matchId: number,
+  maxWaitMs = 60 * 60_000
+): Promise<Award[]> {
+  const deadline = Date.now() + maxWaitMs;
+  let delay = 2 * 60_000;
+
+  while (Date.now() < deadline) {
+    const match = await fetchMatch(matchId);
+    const parsed = match?.version !== null && match?.version !== undefined;
+
+    if (match && parsed) {
+      const awards = selectAwards(
+        match.players
+          .filter((p) => p.account_id)
+          .map((p) => ({
+            steamId32: String(p.account_id),
+            name: p.personaname || String(p.account_id),
+            data: p,
+          }))
+      );
+
+      const game = await store.getGame(gameId);
+      await store.updateGame(gameId, {
+        result: { ...(game?.result ?? {}), parsed: true, awards },
+      });
+      logger.info(`Backfilled ${awards.length} award(s) for game ${gameId}`);
+      return awards;
+    }
+
+    await sleep(Math.min(delay, Math.max(0, deadline - Date.now())));
+    delay = Math.min(delay * 1.5, 10 * 60_000);
+  }
+
+  logger.info(`Match ${matchId} never parsed — game ${gameId} keeps its recap without awards`);
+  return [];
 }
 
 /**

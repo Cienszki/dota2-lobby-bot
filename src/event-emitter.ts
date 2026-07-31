@@ -121,9 +121,9 @@ export class EventBridge {
       this.handleChatMessage(msg);
     });
 
-    // Lobby cleared
-    this.dotaClient.on('lobbyCleared', () => {
-      this.handleLobbyCleared();
+    // Lobby cleared — when a match ID is present, this is the match ending
+    this.dotaClient.on('lobbyCleared', (data: { matchId: string | null }) => {
+      this.handleLobbyCleared(data?.matchId ?? null);
     });
 
     // Coin toss: GC resolved which team has priority (after first launchPracticeLobby)
@@ -148,7 +148,14 @@ export class EventBridge {
       });
     });
 
-    // Source TV data (for detecting game start/end)
+    // The GC assigned a match ID — the earliest and most reliable indication
+    // that the match actually launched.
+    this.dotaClient.on('matchIdAssigned', (data: { matchId: string }) => {
+      void this.announceMatchStarted(Number(data.matchId));
+    });
+
+    // Source TV data — kept as a fallback for a lobby that launched without
+    // reporting a match ID on the lobby object.
     this.dotaClient.on('sourceTVData', (data: unknown) => {
       this.handleSourceTVData(data);
     });
@@ -348,32 +355,63 @@ export class EventBridge {
     });
   }
 
-  private async handleLobbyCleared(): Promise<void> {
+  /**
+   * The GC destroyed the lobby.
+   *
+   * With a match ID this is the match ending — the signal the tournament flow
+   * uses to close out a game and open the next one in a series. Without one,
+   * the lobby was torn down for some other reason (bot kicked, host cancelled,
+   * timed out before launch) and no game was played.
+   */
+  private async handleLobbyCleared(matchId: string | null): Promise<void> {
+    if (this.inhouseSession) {
+      await this.inhouseSession.onLobbyCleared(matchId);
+    }
+
     if (!this.currentSessionId) return;
 
-    // If game was detected, this likely means the game ended
-    if (this.gameDetected) {
-      await this.emitEvent({
-        type: 'game_ended',
-        sessionId: this.currentSessionId,
-        dotaMatchId: 0, // Will be resolved from lobby data
-        radiantWin: false, // Will be resolved from match data
-        duration: 0,
-        timestamp: new Date().toISOString(),
-      });
-    }
+    // `gameDetected` (SourceTV) is kept as a fallback: it is how this worked
+    // before the GC match ID was captured, and it still covers a lobby that
+    // launched but never reported a match ID.
+    const played = Boolean(matchId) || this.gameDetected;
+    if (!played) return;
+
+    await this.emitEvent({
+      type: 'game_ended',
+      sessionId: this.currentSessionId,
+      // Previously always 0, leaving the orchestrator to resolve the match
+      // itself. The GC gives us the real ID, so pass it on — the field and its
+      // meaning are unchanged, it is just populated now.
+      dotaMatchId: matchId ? Number(matchId) : 0,
+      radiantWin: false, // Resolved by the orchestrator from the Steam API
+      duration: 0,
+      timestamp: new Date().toISOString(),
+    });
   }
 
   private async handleSourceTVData(data: unknown): Promise<void> {
-    // SourceTV data comes in when a game is live.
-    // Structure varies, but presence of data indicates a game is running
+    // SourceTV data comes in when a game is live. Structure varies, but
+    // presence of a match ID indicates a game is running.
     const tvData = data as Record<string, unknown>;
-    if (this.gameDetected || !tvData) return;
+    if (!tvData) return;
 
     const matchId = tvData.match_id || tvData.matchid;
     if (!matchId) return;
 
+    await this.announceMatchStarted(Number(matchId));
+  }
+
+  /**
+   * Handle the match having launched, from whichever signal arrived first.
+   *
+   * Both the GC match-ID assignment and SourceTV data route through here, and
+   * `gameDetected` makes it one-shot, so whichever wins the race the downstream
+   * effects happen exactly once.
+   */
+  private async announceMatchStarted(matchId: number): Promise<void> {
+    if (this.gameDetected || !Number.isFinite(matchId) || matchId <= 0) return;
     this.gameDetected = true;
+
     // Game has started — cancel any pending late arrival timers
     this.lateTimer?.cancel();
     this.lateTimer = null;
@@ -382,7 +420,7 @@ export class EventBridge {
     // records no-shows. It has no `currentSessionId`, so it must run first and
     // independently of the tournament path below.
     if (this.inhouseSession) {
-      await this.inhouseSession.onMatchStarted(Number(matchId));
+      await this.inhouseSession.onMatchStarted(matchId);
     }
 
     if (!this.currentSessionId) return;
@@ -390,7 +428,7 @@ export class EventBridge {
     await this.emitEvent({
       type: 'game_started',
       sessionId: this.currentSessionId,
-      dotaMatchId: Number(matchId),
+      dotaMatchId: matchId,
       timestamp: new Date().toISOString(),
     });
   }

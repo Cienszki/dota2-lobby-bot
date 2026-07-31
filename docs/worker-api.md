@@ -98,7 +98,8 @@ All carry `gameId` and `timestamp`.
 | `inhouse_countdown_started` | `seconds`, `startedBy`, `force` | Show countdown |
 | `inhouse_launch_failed` | `message` | Tell the host |
 | `inhouse_match_started` | `dotaMatchId` | Flip card to live |
-| `inhouse_match_finished` | `dotaMatchId`, `radiantWin`, `durationSeconds`, `awards[]`, `attendanceCount`, `parsed` | Post the recap |
+| `inhouse_match_ended` | `dotaMatchId` | Match is over; result is being resolved |
+| `inhouse_match_finished` | `dotaMatchId`, `radiantWin`, `durationSeconds`, `awards[]`, `abandoners[]`, `attendanceCount`, `parsed` | Post the recap |
 | `inhouse_game_published` | `publishedBySteamId32`, `publishedByDiscordId`, `slotsOpen` | Create the public card |
 | `inhouse_publish_nudge` | `slotsOpen` | DM the host the Yes/No prompt |
 | `inhouse_slots_open` | `slotsOpen`, `published`, `canPullStrangers` | Pull from the ready pool **only if published** |
@@ -148,6 +149,47 @@ side are left alone. The chat wording asks rather than tells, because the bot
 genuinely cannot move anyone.
 
 ---
+
+## Match lifecycle signals
+
+All three come from the Game Coordinator, not from polling.
+
+| Signal | GC source | Meaning |
+|---|---|---|
+| **Match started** | `CSODOTALobby.match_id` becomes non-zero on a lobby update | The match launched. `DotaClient` emits `matchIdAssigned`. |
+| *(fallback)* | `sourceTVGamesData` carries a match ID | Covers a lobby that launched without reporting a match ID. Both routes are one-shot through the same handler, so whichever wins the race fires the downstream effects exactly once. |
+| **Match ended** | `practiceLobbyCleared` **with** a match ID | The game server finished and the GC tore the lobby down. This is the signal the tournament flow has always used to close out a game and open the next in a series. |
+| **Lobby destroyed, nothing played** | `practiceLobbyCleared` **without** a match ID | Bot kicked, host cancelled, or timed out before launch. Must not be mistaken for a finished game. |
+
+`DotaClient` retains the match ID until the lobby clears, so `lobbyCleared`
+reports *which* match ended rather than just that something did.
+
+### Consequence for `game_ended` (tournament flow)
+
+`game_ended` previously always sent `dotaMatchId: 0`, leaving the orchestrator to
+resolve the match itself. It now carries the real ID from the GC. The field and
+its meaning are unchanged — it is simply populated. `radiantWin` and `duration`
+are still placeholders, resolved by the orchestrator.
+
+## Result ingestion (inhouse)
+
+Two sources, different jobs:
+
+| Source | Provides | Latency | Required? |
+|---|---|---|---|
+| **Steam Web API** `GetMatchDetails` | winner, duration, roster, heroes, `leaver_status` | seconds to ~2 min after match end | **Yes.** Writes the attendance ledger, player counters and balance rating. |
+| **OpenDota** | couriers lost, time spent dead, tangos bought | minutes to hours, sometimes never | No. Silly awards only. |
+
+Ingestion starts when the lobby clears. The Steam API path completes and the
+game is `finished`; the OpenDota award backfill is detached and folds `awards`
+into the game document whenever it turns up.
+
+`STEAM_API_KEY` is therefore **required** for inhouses. Without it a finished
+match cannot be resolved and the ledger stays empty. A missing OpenDota key
+costs you a few jokes on the recap.
+
+Ingestion is idempotent: the ledger is keyed `(gameId, steamId32)` and a
+pre-check short-circuits a completed run, so a retry can't double-count anyone.
 
 ## Slot accounting
 

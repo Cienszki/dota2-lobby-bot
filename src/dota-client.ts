@@ -144,6 +144,9 @@ export class DotaClient extends EventEmitter {
   private _inDota = false;
   private _currentLobby: unknown = null;
   private _lobbyChannelName: string | null = null;
+  // Match ID assigned by the GC when the lobby launches. Retained after the
+  // lobby is cleared so the 'lobbyCleared' event can report which match ended.
+  private _currentMatchId: string | null = null;
   // DOTAChatChannelType_t.DOTAChannelType_Lobby = 3 (confirmed from dota2 schema)
   private readonly LOBBY_CHAT_TYPE = 3;
   // Tracks Steam64 IDs of members already seen — used to detect new joiners
@@ -192,6 +195,18 @@ export class DotaClient extends EventEmitter {
   get lobbyId(): string | null {
     const id = this.dota2.Lobby?.lobby_id;
     return id ? String(id) : null;
+  }
+
+  /**
+   * Dota match ID for the game this lobby launched, or null before launch.
+   *
+   * Taken from `CSODOTALobby.match_id`, which the GC fills in the moment the
+   * match is created. This is more reliable than waiting for SourceTV data:
+   * it arrives on the ordinary lobby update, and it survives the bot not
+   * spectating.
+   */
+  get matchId(): string | null {
+    return this._currentMatchId;
   }
 
   // ─── Connection ─────────────────────────────────────────────────────
@@ -644,6 +659,7 @@ export class DotaClient extends EventEmitter {
         this.clearSessionTeams();
         this._awaitingCoinTossSelection = false;
         this._coinTossResultEmitted = false;
+        this._currentMatchId = null;
         resolve();
       });
     });
@@ -746,6 +762,19 @@ export class DotaClient extends EventEmitter {
         }
       }
 
+      // Capture the match ID as soon as the GC assigns it. Guard against
+      // Long(0): protobuf returns a truthy Long object even when the field is
+      // unset, so the numeric check is what actually decides.
+      const rawMatchId = lobbyData.match_id;
+      if (rawMatchId !== undefined && rawMatchId !== null && String(rawMatchId) !== '0') {
+        const matchId = String(rawMatchId);
+        if (matchId !== this._currentMatchId) {
+          this._currentMatchId = matchId;
+          logger.info(`Match ID assigned by GC: ${matchId}`);
+          this.emit('matchIdAssigned', { matchId });
+        }
+      }
+
       const players    = this.getCurrentLobbyPlayers();
       const teamNames  = this.getLobbyTeamNames();
       const slotValidation = this.validateTeamSlots();
@@ -818,15 +847,30 @@ export class DotaClient extends EventEmitter {
       this.emit('sourceTVData', data);
     });
 
-    // Handle being kicked or lobby destroyed
+    // Lobby destroyed. When a match ID was assigned, this is the match ending —
+    // the GC tears the lobby down once the game server finishes with it. That
+    // is the signal the tournament flow has always used to close out a game and
+    // open the next one in a series.
+    //
+    // Without a match ID it means something else: the bot was kicked, the host
+    // cancelled, or the lobby timed out before launch. Consumers distinguish
+    // the two by whether `matchId` is present.
     this.dota2.on('practiceLobbyCleared', () => {
-      logger.info('Lobby was cleared/destroyed');
+      const matchId = this._currentMatchId;
+      logger.info(
+        matchId
+          ? `Lobby cleared — match ${matchId} has ended`
+          : 'Lobby was cleared/destroyed before any match started'
+      );
+
       this._currentLobby = null;
       this._knownMemberIds.clear();
       this.clearSessionTeams();
       this._awaitingCoinTossSelection = false;
       this._coinTossResultEmitted = false;
-      this.emit('lobbyCleared');
+      this._currentMatchId = null;
+
+      this.emit('lobbyCleared', { matchId });
     });
 
     // Steam disconnection (old steam package uses 'error' for disconnect too)

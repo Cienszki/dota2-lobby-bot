@@ -45,11 +45,13 @@ which spawns one process per Steam account.
 
 ### Before the first inhouse
 
-1. Set `leagueId` in `inhouseConfig/global`. Without it the match isn't publicly
-   retrievable, so attendance, match pages and awards all stay empty.
-2. Populate `inhouseConfig/admins` with both Discord and Steam IDs. It fails
+1. Set `STEAM_API_KEY`. This is what resolves a finished match into the
+   attendance ledger; without it nothing downstream of a game gets written.
+2. Set `leagueId` in `inhouseConfig/global`, so matches are publicly
+   retrievable and match pages have rosters.
+3. Populate `inhouseConfig/admins` with both Discord and Steam IDs. It fails
    closed, so in-lobby `!kick` / `!ban` won't work until it exists.
-3. Create the composite indexes listed in the data model doc.
+4. Create the composite indexes listed in the data model doc.
 
 ## Architecture
 

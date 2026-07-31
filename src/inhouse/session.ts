@@ -212,26 +212,51 @@ export class InhouseSession {
       dotaMatchId: matchId,
       timestamp: new Date().toISOString(),
     });
-
-    this.startIngestion(matchId);
   }
 
   /**
-   * Begin polling OpenDota for the result.
+   * Called when the GC tears the lobby down.
    *
-   * Started at match launch rather than at match end, because the GC gives no
-   * reliable "match over" signal once the bot has left — and OpenDota simply
-   * won't have the match until it finishes, so the poll doubles as the
-   * end-of-game detector. The window is generous: Dota games run long, and
-   * OpenDota's own ingestion lags behind that.
+   * This is the match-end signal — the same one the tournament flow has always
+   * used to close out a game and open the next one in a series. `matchId` is
+   * null when the lobby was destroyed for some other reason (the bot was
+   * kicked, the host cancelled, the lobby timed out before launch), and that
+   * case must not be mistaken for a finished game.
+   */
+  async onLobbyCleared(matchId: string | null): Promise<void> {
+    if (this.stopped) return;
+
+    if (!matchId) {
+      // Nothing was ever played. Leave the state machine alone — cancel and
+      // expire have their own paths, and guessing here would overwrite them.
+      logger.info(`Lobby for game ${this.game.id} cleared with no match — no result to ingest`);
+      this.stop();
+      return;
+    }
+
+    await this.refresh();
+    logger.info(`Match ${matchId} ended for game ${this.game.id} — resolving result`);
+
+    await this.emit({
+      type: 'inhouse_match_ended',
+      gameId: this.game.id,
+      dotaMatchId: Number(matchId),
+      timestamp: new Date().toISOString(),
+    });
+
+    this.startIngestion(Number(matchId));
+  }
+
+  /**
+   * Resolve the result and write the ledger.
    *
-   * Deliberately fire-and-forget. Nothing in the lobby flow may block on it.
+   * Deliberately fire-and-forget: nothing in the lobby flow may block on an
+   * external API. The Steam Web API usually answers within a minute or two of
+   * the match ending, and the silly awards are chased separately from OpenDota
+   * afterwards.
    */
   private startIngestion(matchId: number): void {
-    void ingestMatchResult(this.store, this.game, matchId, {
-      maxWaitMs: 3 * 60 * 60_000,
-      initialDelayMs: 5 * 60_000,
-    })
+    void ingestMatchResult(this.store, this.game, matchId)
       .then(async (result) => {
         if (!result) return;
         await this.emit({
@@ -241,6 +266,7 @@ export class InhouseSession {
           radiantWin: result.radiantWin,
           durationSeconds: result.durationSeconds,
           awards: result.awards,
+          abandoners: result.abandoners,
           attendanceCount: result.attendance.length,
           parsed: result.parsed,
           timestamp: new Date().toISOString(),
