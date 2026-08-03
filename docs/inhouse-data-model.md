@@ -61,6 +61,15 @@ people play without ever touching Discord. Anything ranking or listing players
 must use `getStatsForSteamId()`, which derives from the ledger and covers
 everyone.
 
+`steamIds` is an **array** — one person, many Steam accounts. Query it with
+`array-contains`, never equality, or alts read as separate strangers and a ban
+is evaded by switching account. `steamId32` is the denormalized primary
+(`steamIds[0]`) for the call sites that need exactly one.
+
+`discordName` is the member's nickname **on this server**, not their global
+username, and is refreshed whenever the bot sees them. It is the name shown on
+every surface.
+
 The one case where counters do reset is `unlinkSteamAccount()`. That is not
 decay — those numbers were attributed from a Steam account that is no longer
 this person's, and re-linking correctly restores them from the ledger.

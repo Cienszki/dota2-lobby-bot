@@ -140,11 +140,20 @@ export class InhouseSession {
           if (await this.banGuard.enforce(player.steamId32)) continue;
         }
 
+        // Resolve the person on first sight so the membership carries their
+        // Discord identity: slot accounting needs it to spot someone who
+        // reserved on one account and walked in on another, and rendering
+        // needs their server nickname rather than a Steam persona from 2013.
+        const owner = isNew ? await this.store.findPlayerBySteamId(player.steamId32) : null;
+
         await this.store.upsertMembership(this.game.id, {
           steamId32: player.steamId32,
           side: player.team as TeamSide,
           slot: player.slot,
           playerName: player.playerName ?? null,
+          ...(owner
+            ? { discordId: owner.discordId, displayName: owner.discordName ?? undefined }
+            : {}),
         });
 
         if (isNew) {
@@ -641,7 +650,9 @@ export class InhouseSession {
           return { message: `${playerName}: this Steam account is not linked to anything.` };
         }
 
-        const result = await this.store.unlinkSteamAccount(player.discordId);
+        // Only the account they are sitting here on — someone fixing a typo on
+        // their smurf must not lose their main.
+        const result = await this.store.unlinkSteamAccount(player.discordId, steamId32);
         if (!result.ok) {
           return { message: `${playerName}: this Steam account is not linked to anything.` };
         }
@@ -656,7 +667,9 @@ export class InhouseSession {
         });
 
         return {
-          message: `${playerName}: unlinked. Type !link <your discord name> to connect the right account.`,
+          message: result.remaining.length
+            ? `${playerName}: unlinked this account. You still have ${result.remaining.length} linked.`
+            : `${playerName}: unlinked. Type !link <your discord name> to connect the right account.`,
         };
       },
 

@@ -57,29 +57,35 @@ export class LinkingService {
       return;
     }
 
-    // Already linked to something? Say so instead of offering a swap: silently
-    // reassigning a Steam account would move someone's history to another
-    // person, and doing it by accident must not be possible.
-    const existing = await this.store.getPlayer(member.id);
-    if (existing?.steamId32 && existing.steamId32 !== input.steamId32) {
+    // Adding a second or third Steam account is normal and expected — plenty
+    // of people play on more than one. What must never happen silently is
+    // attaching an account somebody *else* already plays on.
+    const owner = await this.store.findPlayerBySteamId(input.steamId32);
+    if (owner && owner.discordId !== member.id) {
       await this.tellLobby(
         input.gameId,
-        `${member.displayName} already has a different Steam account linked. An admin can change it.`
+        `That Steam account already belongs to someone else here. They can !unlink it first.`
       );
       return;
     }
-    if (existing?.steamId32 === input.steamId32) {
-      await this.tellLobby(input.gameId, `${member.displayName} is already linked.`);
+    if (owner) {
+      await this.tellLobby(input.gameId, `${member.displayName} already has this account linked.`);
       return;
     }
+
+    const existing = await this.store.getPlayer(member.id);
+    const additional = (existing?.steamIds?.length ?? 0) > 0;
 
     const embed = new EmbedBuilder()
       .setColor(0x5865f2)
       .setTitle('Link your Steam account?')
       .setDescription(
         `**${input.playerName}** is in an inhouse lobby and asked to link that Steam account to your Discord.\n\n` +
-          `Confirm only if that is you. Once linked, your games are counted automatically ` +
-          `and we'll hold a slot for you when you press Join.`
+          (additional
+            ? `This would be an **additional** account alongside the one you already have. ` +
+              `Games from all your accounts are counted together.`
+            : `Confirm only if that is you. Once linked, your games are counted automatically ` +
+              `and we'll hold a slot for you when you press Join.`)
       )
       .addFields({ name: 'Steam account', value: `\`${input.playerName}\` (${input.steamId32})` });
 
@@ -108,24 +114,22 @@ export class LinkingService {
    * The named user pressed Confirm. This is the only place the link is written.
    */
   async confirmLink(discordId: string, discordName: string, steamId32: string): Promise<string> {
-    // Re-check on confirm, not just on request: minutes may have passed, and
-    // whoever answers a stale prompt must not overwrite a newer link.
-    const claimedBy = await this.store.findPlayerBySteamId(steamId32);
-    if (claimedBy && claimedBy.discordId !== discordId) {
-      return 'That Steam account has since been linked to someone else. Ask an admin.';
-    }
-
-    const existing = await this.store.getPlayer(discordId);
-    if (existing?.steamId32 && existing.steamId32 !== steamId32) {
-      return 'You already have a different Steam account linked. Ask an admin to change it.';
-    }
-
-    await this.store.upsertPlayer(discordId, {
-      discordName,
+    // Re-checked on confirm, not just on request: minutes may have passed, and
+    // whoever answers a stale prompt must not take an account someone else has
+    // since claimed.
+    const result = await this.store.linkSteamAccount(
+      discordId,
       steamId32,
-      linkedAt: new Date().toISOString(),
-      linkSource: 'lobby_code',
-    });
+      'lobby_code',
+      discordName
+    );
+
+    if (!result.ok) {
+      return 'That Steam account has since been linked to someone else.';
+    }
+    if (result.alreadyLinked) {
+      return 'That account was already linked to you.';
+    }
 
     // Retroactive credit — because every inhouse is a league match, the roster
     // is on record even for games played long before linking. Nothing else
@@ -134,11 +138,13 @@ export class LinkingService {
 
     logger.info(`Linked ${discordId} to steam ${steamId32} (${backfill.gamesFound} games backfilled)`);
 
+    const prefix = result.total > 1 ? `Linked — that's ${result.total} accounts now.` : 'Linked.';
+
     return backfill.gamesFound > 0
-      ? `Linked. Welcome back — we found your ${backfill.gamesFound} previous game${
+      ? `${prefix} Welcome back — we found your ${backfill.gamesFound} previous game${
           backfill.gamesFound === 1 ? '' : 's'
         } across ${backfill.nightsFound} night${backfill.nightsFound === 1 ? '' : 's'}.`
-      : 'Linked. Your games will be counted from now on.';
+      : `${prefix} Your games will be counted from now on.`;
   }
 
   /**

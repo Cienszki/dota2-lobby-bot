@@ -179,12 +179,15 @@ do nothing, check the whitelist first.
 
 ```
 in_lobby   = { unassigned ∪ radiant ∪ dire }, excluding the bot
-committed  = |in_lobby| + |{ active reservations whose steam_id ∉ in_lobby }|
+committed  = |in_lobby| + |{ active reservations whose owner is not already here }|
 slots_open = 10 - committed
 ```
 
-The `∉ in_lobby` clause is the double-count fix: a reservation stops counting the
-instant its owner walks in.
+"Not already here" is checked two ways: by Steam ID, and by Discord ID via the
+membership records. The second matters because people have several Steam
+accounts — someone can reserve from Discord on their main and walk in on a
+smurf, and without the Discord-ID check their reservation keeps counting and the
+lobby looks full one player early.
 
 `ready` means **ten humans physically present**. Reservations never satisfy it —
 a reservation is not a player.

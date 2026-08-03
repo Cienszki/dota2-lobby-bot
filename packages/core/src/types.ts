@@ -263,7 +263,15 @@ export interface Membership {
   steamId32: string;
   /** Null when the Steam account has never been linked to a Discord user. */
   discordId: string | null;
+  /** Steam persona name, as reported by the Game Coordinator. */
   playerName: string | null;
+  /**
+   * The player's nickname on this Discord server, when they are linked.
+   *
+   * Preferred over `playerName` everywhere a name is shown: it is the name
+   * people actually know each other by, and members keep it current.
+   */
+  displayName?: string | null;
   side: TeamSide;
   /** Per-team slot index (0-4 within a side), as reported by the GC. */
   slot: number;
@@ -303,8 +311,37 @@ export interface WaitlistEntry {
 /** Firestore: `inhousePlayers/{discordId}`. */
 export interface InhousePlayer {
   discordId: string;
+
+  /**
+   * The player's name on *this Discord server*, not their global username.
+   *
+   * Members can set a per-server nickname and change it whenever they like, so
+   * this is refreshed every time the gateway sees them. It is the name shown on
+   * every surface — Discord embeds, the website, lobby chat — in preference to
+   * the Steam persona, which is often something they picked in 2013.
+   */
   discordName: string | null;
+
+  /**
+   * Every Steam account this person plays on. Plenty of people have two or
+   * three and switch between them; they are all one person here.
+   *
+   * The first entry is the primary — used wherever a single account is needed,
+   * such as the name on a profile. Order is otherwise not meaningful.
+   *
+   * Queried with `array-contains`, never equality. A lookup that only checks
+   * one account will silently miss alts, which matters most for ban
+   * enforcement: a ban follows the *person*, so it applies to every account in
+   * this list.
+   */
+  steamIds: string[];
+
+  /**
+   * Primary Steam account, denormalized from `steamIds[0]` for the many call
+   * sites that need exactly one. Null when nothing is linked.
+   */
   steamId32: string | null;
+
   linkedAt: string | null;
   linkSource: LinkSource | null;
 

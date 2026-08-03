@@ -283,6 +283,17 @@ Design for that as the *normal* case, not the edge case:
   attendance and ban enforcement are all keyed on it.
 - **Discord ID is the optional profile key.** `inhousePlayers/{discordId}`
   exists only for people who linked, and may never exist for a regular.
+- **One person, many Steam accounts.** `player.steamIds` is an array; plenty of
+  people play on two or three and switch freely. Look them up with
+  `array-contains`, never equality:
+
+  ```ts
+  await store.findPlayerBySteamId(steamId32);   // handles alts
+  ```
+
+  A ban follows the **person**: `createModerationRecord` writes an index entry
+  for every account they own, so switching to a smurf does not get them back in.
+  Equality lookups anywhere in your code reintroduce that hole.
 - Linking is an upgrade, not a prerequisite. It buys held slots, automatic
   invites, waitlist promotion and nudges — nothing more.
 
@@ -299,13 +310,44 @@ Derive from the ledger instead:
 
 ```ts
 const stats = await store.getStatsForSteamId(steamId32);
-// { gamesPlayed, nightsPlayed, heroesPlayed, firstPlayedOn, lastPlayedOn,
-//   linked, discordId }
+// { steamIds, gamesPlayed, nightsPlayed, heroesPlayed,
+//   firstPlayedOn, lastPlayedOn, linked, discordId, displayName }
 ```
 
-That works for everyone who has ever played, linked or not. Player pages should
-be addressable by Steam ID, with the Discord profile as extra detail when it
-exists — not the other way round.
+It resolves the person first, then aggregates across **all** their accounts, so
+someone who walked in on a smurf still sees their real totals and the site never
+shows two half-profiles for one player. Nights and heroes are deduplicated —
+two games on two accounts in one evening is one night.
+
+Player pages should be addressable by Steam ID, with the Discord profile as
+extra detail when it exists, not the other way round.
+
+### 3.1a Which name to display
+
+**Use the member's nickname on this Discord server**, not their global username
+and not their Steam persona.
+
+Discord users have one global username but can set a different nickname per
+server, and change it whenever they like. That per-server name is what people
+in your community actually know each other by; a Steam persona is often
+something they picked years ago.
+
+Order of preference:
+
+1. `player.discordName` — the server nickname, refreshed by the bot every time
+   it sees them (`store.touchDiscordName`)
+2. `membership.displayName` — the same value, denormalized onto the roster
+3. `membership.playerName` — the Steam persona, for the unlinked majority
+4. `Player {steamId32}`
+
+On your own side, resolve it from the **GuildMember**, not the User:
+
+```ts
+member.nickname ?? member.displayName ?? user.globalName ?? user.username
+```
+
+`interaction.user.displayName` is the *global* name and is the wrong one here —
+an easy mistake, since it looks right.
 
 ### 3.2 Discord OAuth — and the free Steam link
 

@@ -128,7 +128,9 @@ export class GameService {
     if (steamBan.banned) return { kind: 'banned' };
 
     const slots = await this.store.getSlots(game.id);
-    if (slots.inLobby.includes(player.steamId32)) return { kind: 'already_in', game };
+    if (player.steamIds.some((id) => slots.inLobby.includes(id))) {
+      return { kind: 'already_in', game };
+    }
 
     const reservation = await this.store.createReservation(game.id, {
       discordId: input.discordId,
@@ -138,13 +140,17 @@ export class GameService {
     });
 
     if (reservation.ok) {
-      // Fire the Steam invite through the worker that owns this lobby.
+      // Invite every account they play on, not just the primary. We have no way
+      // to know which one they are logged into right now, and this saves them
+      // signing out and back in just to take a slot they already hold.
       if (game.botAccountId) {
-        await this.dispatch(game.botAccountId, {
-          type: 'invite_player',
-          gameId: game.id,
-          steamId32: player.steamId32,
-        });
+        for (const steamId32 of player.steamIds.length ? player.steamIds : [player.steamId32]) {
+          await this.dispatch(game.botAccountId, {
+            type: 'invite_player',
+            gameId: game.id,
+            steamId32,
+          });
+        }
       }
       return {
         kind: 'reserved',

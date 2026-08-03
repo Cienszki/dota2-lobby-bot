@@ -23,6 +23,27 @@ import { ACTIONS, customId, parseCustomId, renderLinkOffer } from './render.js';
 import { LINK_CONFIRM, LINK_REJECT, type LinkingService } from './linking.js';
 import { LOBBY_CAPACITY, logger } from '@dota2inhouse/core';
 
+/**
+ * The name to show for whoever triggered an interaction.
+ *
+ * `interaction.user.displayName` is the *global* Discord name; the per-server
+ * nickname lives on the GuildMember. Members change it whenever they like and
+ * expect to be called by it, so prefer it and fall back only outside a guild
+ * (a DM has no member).
+ */
+export function displayNameOf(interaction: {
+  member: unknown;
+  user: { displayName?: string; username: string };
+}): string {
+  const member = interaction.member as { displayName?: string; nickname?: string } | null;
+  return (
+    member?.nickname ||
+    member?.displayName ||
+    interaction.user.displayName ||
+    interaction.user.username
+  );
+}
+
 /** Ephemeral reply helper — these are all "only you can see this". */
 const priv = (content: string): { content: string; flags: MessageFlags.Ephemeral } => ({
   content,
@@ -109,7 +130,7 @@ export class InteractionRouter {
 
     const result = await this.games.createGame({
       discordId: interaction.user.id,
-      displayName: interaction.user.displayName || interaction.user.username,
+      displayName: displayNameOf(interaction),
       scheduledFor,
       newcomerFriendly: interaction.options.getBoolean('newcomer-friendly') ?? false,
     });
@@ -140,7 +161,7 @@ export class InteractionRouter {
 
     await this.games.data.setReady({
       discordId: interaction.user.id,
-      discordName: interaction.user.displayName || interaction.user.username,
+      discordName: displayNameOf(interaction),
       steamId32: player?.steamId32 ?? null,
       expiresAt: new Date(Date.now() + parseDelay(duration)).toISOString(),
       region: player?.region ?? null,
@@ -229,15 +250,30 @@ export class InteractionRouter {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     const player = await this.games.data.getPlayer(interaction.user.id);
-    if (!player?.steamId32) {
+    const linked = player?.steamIds ?? [];
+
+    if (!linked.length) {
       await interaction.editReply({ content: "You don't have a Steam account linked." });
+      return;
+    }
+
+    // With several accounts, `/inhouse unlink` can't tell which one they mean.
+    // `!unlink` typed in a lobby can, so point them there rather than guessing
+    // and detaching the wrong one.
+    if (linked.length > 1) {
+      await interaction.editReply({
+        content:
+          `You have ${linked.length} Steam accounts linked (\`${linked.join('`, `')}\`).\n` +
+          `Type \`!unlink\` in a lobby while playing on the one you want to remove — ` +
+          `that way there's no doubt which it is.`,
+      });
       return;
     }
 
     const result = await this.games.data.unlinkSteamAccount(interaction.user.id);
     await interaction.editReply({
       content: result.ok
-        ? `Unlinked \`${result.steamId32}\`. Use \`/inhouse link\`, or type \`!link <your discord name>\` in a lobby, to connect the right one.`
+        ? `Unlinked \`${result.removed[0]}\`. Use \`/inhouse link\`, or type \`!link <your discord name>\` in a lobby, to connect the right one.`
         : "You don't have a Steam account linked.",
     });
   }
@@ -253,7 +289,7 @@ export class InteractionRouter {
     // Attendance only, never performance. Anything you rank, people optimise.
     const embed = new EmbedBuilder()
       .setColor(0x5865f2)
-      .setTitle(interaction.user.displayName || interaction.user.username)
+      .setTitle(displayNameOf(interaction))
       .addFields(
         { name: 'Games played', value: String(player.gamesPlayed), inline: true },
         { name: 'Nights played', value: String(player.nightsPlayed), inline: true },
@@ -320,7 +356,7 @@ export class InteractionRouter {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const message = await this.linking.confirmLink(
         interaction.user.id,
-        interaction.user.displayName || interaction.user.username,
+        displayNameOf(interaction),
         parsed.gameId
       );
       await interaction.editReply({ content: message });
@@ -361,7 +397,7 @@ export class InteractionRouter {
 
     const result = await this.games.createGame({
       discordId: interaction.user.id,
-      displayName: interaction.user.displayName || interaction.user.username,
+      displayName: displayNameOf(interaction),
     });
 
     if (!result.ok) {
@@ -381,7 +417,7 @@ export class InteractionRouter {
     const outcome = await this.games.join({
       gameId,
       discordId: interaction.user.id,
-      displayName: interaction.user.displayName || interaction.user.username,
+      displayName: displayNameOf(interaction),
     });
 
     switch (outcome.kind) {
@@ -545,11 +581,7 @@ export class InteractionRouter {
   private async runItBack(interaction: ButtonInteraction, gameId: string): Promise<void> {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-    const result = await this.games.runItBack(
-      gameId,
-      interaction.user.id,
-      interaction.user.displayName || interaction.user.username
-    );
+    const result = await this.games.runItBack(gameId, interaction.user.id, displayNameOf(interaction));
 
     if (!result.ok) {
       await interaction.editReply({ content: result.reason });

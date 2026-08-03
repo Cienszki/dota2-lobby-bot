@@ -68,8 +68,17 @@ export function settingsLine(game: InhouseGame): string {
   ].join(' · ');
 }
 
+/**
+ * How a player is named on every surface.
+ *
+ * Their nickname on this Discord server wins, because that is the name people
+ * actually know each other by — and members keep it current, whereas a Steam
+ * persona is often something they picked years ago and forgot. Falls back to
+ * the Steam name for the majority who have never linked.
+ */
 function nameFor(steamId32: string, members: Membership[]): string {
-  return members.find((m) => m.steamId32 === steamId32)?.playerName ?? `Player ${steamId32}`;
+  const member = members.find((m) => m.steamId32 === steamId32);
+  return member?.displayName || member?.playerName || `Player ${steamId32}`;
 }
 
 /** Discord's relative timestamp — it counts down live, without us editing. */

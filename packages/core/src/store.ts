@@ -31,6 +31,7 @@ import type {
   InhouseGame,
   InhousePlayer,
   LinkCode,
+  LinkSource,
   Membership,
   ModerationKind,
   ModerationRecord,
@@ -419,7 +420,14 @@ export class InhouseStore {
    */
   async upsertMembership(
     gameId: string,
-    m: { steamId32: string; side: TeamSide; slot: number; playerName?: string | null; discordId?: string | null }
+    m: {
+      steamId32: string;
+      side: TeamSide;
+      slot: number;
+      playerName?: string | null;
+      discordId?: string | null;
+      displayName?: string | null;
+    }
   ): Promise<void> {
     const ref = this.membershipsRef(gameId).doc(m.steamId32);
     const snap = await ref.get();
@@ -429,6 +437,7 @@ export class InhouseStore {
         steamId32: m.steamId32,
         discordId: m.discordId ?? null,
         playerName: m.playerName ?? null,
+        displayName: m.displayName ?? null,
         side: m.side,
         slot: m.slot,
         joinedAt: now(),
@@ -442,6 +451,7 @@ export class InhouseStore {
     const patch: Record<string, unknown> = { side: m.side, slot: m.slot, present: true, leftAt: null };
     if (m.playerName) patch.playerName = m.playerName;
     if (m.discordId) patch.discordId = m.discordId;
+    if (m.displayName) patch.displayName = m.displayName;
     await ref.update(patch);
   }
 
@@ -483,13 +493,20 @@ export class InhouseStore {
     const playing = memberships.filter((m) => PLAYING_SIDES.includes(m.side));
     const inLobby = playing.map((m) => m.steamId32);
     const inLobbySet = new Set(inLobby);
+    // People already present, by Discord identity. Someone can reserve on one
+    // Steam account and walk in on another — without this their reservation
+    // keeps counting and the lobby looks full one player early.
+    const presentDiscordIds = new Set(
+      playing.map((m) => m.discordId).filter((id): id is string => Boolean(id))
+    );
 
     const pendingReservations = reservations.filter(
       (r) =>
         r.consumedAt === null &&
         r.releasedAt === null &&
         Date.parse(r.expiresAt) > nowMs &&
-        !inLobbySet.has(r.steamId32)
+        !inLobbySet.has(r.steamId32) &&
+        !presentDiscordIds.has(r.discordId)
     );
 
     const committed = inLobby.length + pendingReservations.length;
@@ -618,15 +635,38 @@ export class InhouseStore {
    * Consume the reservation belonging to a Steam ID that just walked into the
    * lobby. Called from the worker's member-joined path.
    */
+  /**
+   * Consume the reservation belonging to a player who just walked in.
+   *
+   * Matches on the arriving Steam ID first, then falls back to the person: a
+   * reservation made from Discord is keyed on the Discord ID, and someone with
+   * several accounts may well reserve on their main and turn up on a smurf.
+   * Missing that would leave the slot held until it expired while its owner was
+   * already standing in the lobby.
+   */
   async consumeReservationBySteamId(gameId: string, steamId32: string): Promise<Reservation | null> {
-    const snap = await this.activeReservationsQuery(gameId).where('steamId32', '==', steamId32).limit(1).get();
-    if (snap.empty) return null;
+    const direct = await this.activeReservationsQuery(gameId)
+      .where('steamId32', '==', steamId32)
+      .limit(1)
+      .get();
 
-    const ref = snap.docs[0].ref;
+    let doc = direct.empty ? null : direct.docs[0];
+
+    if (!doc) {
+      const player = await this.findPlayerBySteamId(steamId32);
+      if (!player) return null;
+
+      // Reservations are keyed by Discord ID, so this is a direct get.
+      const byPerson = await this.reservationsRef(gameId).doc(player.discordId).get();
+      const record = byPerson.exists ? (byPerson.data() as Reservation & { active?: boolean }) : null;
+      if (!record?.active) return null;
+      doc = byPerson as unknown as (typeof direct.docs)[number];
+    }
+
     const ts = now();
-    await ref.update({ consumedAt: ts, active: false });
+    await doc.ref.update({ consumedAt: ts, active: false });
     logger.info(`Reservation consumed: game=${gameId} steam=${steamId32}`);
-    return { ...(snap.docs[0].data() as Reservation), consumedAt: ts };
+    return { ...(doc.data() as Reservation), consumedAt: ts };
   }
 
   async releaseReservation(
@@ -716,13 +756,72 @@ export class InhouseStore {
     return snap.exists ? (snap.data() as InhousePlayer) : null;
   }
 
+  /**
+   * Find the person who plays on a given Steam account.
+   *
+   * `array-contains`, not equality: people have alts, and a lookup that only
+   * matched the primary account would treat the same person as a stranger the
+   * moment they logged into their other one — and, worse, would let a banned
+   * player walk straight back in on a second account.
+   */
   async findPlayerBySteamId(steamId32: string): Promise<InhousePlayer | null> {
     const snap = await this.db
       .collection(COLLECTIONS.players)
-      .where('steamId32', '==', steamId32)
+      .where('steamIds', 'array-contains', steamId32)
       .limit(1)
       .get();
     return snap.empty ? null : (snap.docs[0].data() as InhousePlayer);
+  }
+
+  /**
+   * Attach a Steam account to a Discord profile.
+   *
+   * Additive: a second or third account joins the list rather than replacing
+   * the first. The primary stays whatever was linked first, because that is
+   * the one whose name people already recognise.
+   */
+  async linkSteamAccount(
+    discordId: string,
+    steamId32: string,
+    linkSource: LinkSource,
+    discordName?: string | null
+  ): Promise<{ ok: boolean; reason?: 'claimed_by_other'; alreadyLinked: boolean; total: number }> {
+    const owner = await this.findPlayerBySteamId(steamId32);
+    if (owner && owner.discordId !== discordId) {
+      return { ok: false, reason: 'claimed_by_other', alreadyLinked: false, total: 0 };
+    }
+
+    const player = await this.getPlayer(discordId);
+    const steamIds = player?.steamIds ?? [];
+
+    if (steamIds.includes(steamId32)) {
+      return { ok: true, alreadyLinked: true, total: steamIds.length };
+    }
+
+    const next = [...steamIds, steamId32];
+    await this.upsertPlayer(discordId, {
+      steamIds: next,
+      steamId32: next[0],
+      linkedAt: player?.linkedAt ?? now(),
+      linkSource: player?.linkSource ?? linkSource,
+      ...(discordName ? { discordName } : {}),
+    });
+
+    logger.info(`Linked steam ${steamId32} to ${discordId} (${next.length} account(s) total)`);
+    return { ok: true, alreadyLinked: false, total: next.length };
+  }
+
+  /**
+   * Refresh the cached server nickname.
+   *
+   * Members rename themselves freely, and this is the name every surface
+   * shows, so it is worth writing whenever the gateway sees them. Skips the
+   * write when nothing changed — this runs on ordinary interactions.
+   */
+  async touchDiscordName(discordId: string, discordName: string): Promise<void> {
+    const player = await this.getPlayer(discordId);
+    if (!player || player.discordName === discordName) return;
+    await this.db.collection(COLLECTIONS.players).doc(discordId).update({ discordName });
   }
 
   async upsertPlayer(discordId: string, patch: Partial<InhousePlayer>): Promise<InhousePlayer> {
@@ -733,6 +832,7 @@ export class InhouseStore {
       const player: InhousePlayer = {
         discordId,
         discordName: null,
+        steamIds: [],
         steamId32: null,
         linkedAt: null,
         linkSource: null,
@@ -758,47 +858,65 @@ export class InhouseStore {
   }
 
   /**
-   * Sever the link between a Discord profile and its Steam account.
+   * Detach one Steam account from a Discord profile.
    *
-   * This is how a mistaken link gets corrected, and it is deliberately
-   * self-service: the person holding the Steam account types `!unlink` in a
-   * lobby, and the bot knows which Steam ID that is. Nobody can unlink anyone
-   * else, and no admin is needed.
+   * How a mistaken link gets corrected, and deliberately self-service: the
+   * person holding the account types `!unlink` in a lobby and the bot already
+   * knows which Steam ID that is. Nobody can unlink anyone else.
    *
-   * The derived counters are reset to zero rather than left in place. That
-   * looks like it violates the "counters never decay" rule (§10), but it
-   * isn't decay — those numbers were *attributed* from a Steam account that is
-   * no longer this person's, so keeping them would credit them with someone
-   * else's games. Re-linking correctly restores the right totals from the
-   * ledger, because attendance is keyed on Steam ID and survives all of this.
+   * With several accounts linked, only the named one is removed and the rest
+   * stay — someone fixing a typo on their smurf shouldn't lose their main.
+   * `steamId32` is omitted only by callers who genuinely mean "all of them".
    *
-   * `gamesPublished` is kept: publishing is something the Discord account did,
-   * not something the Steam account did.
+   * The derived counters are recomputed from the ledger afterwards rather than
+   * zeroed. That matters once alts exist: removing one account should leave the
+   * games played on the others intact. This looks like it violates "counters
+   * never decay" (§10), but it isn't decay — those numbers were attributed from
+   * an account that is no longer this person's.
+   *
+   * `gamesPublished` is kept: publishing is something the Discord account did.
    */
   async unlinkSteamAccount(
-    discordId: string
-  ): Promise<{ ok: boolean; steamId32: string | null; gamesDetached: number }> {
+    discordId: string,
+    steamId32?: string
+  ): Promise<{ ok: boolean; removed: string[]; remaining: string[]; gamesDetached: number }> {
     const player = await this.getPlayer(discordId);
-    if (!player?.steamId32) return { ok: false, steamId32: null, gamesDetached: 0 };
+    const linked = player?.steamIds ?? [];
+    if (!linked.length) return { ok: false, removed: [], remaining: [], gamesDetached: 0 };
 
-    const steamId32 = player.steamId32;
+    const removed = steamId32 ? linked.filter((id) => id === steamId32) : [...linked];
+    if (!removed.length) return { ok: false, removed: [], remaining: linked, gamesDetached: 0 };
 
-    const gamesDetached = await this.detachDiscordIdFromAttendance(steamId32, discordId);
+    const remaining = linked.filter((id) => !removed.includes(id));
+
+    let gamesDetached = 0;
+    for (const id of removed) {
+      gamesDetached += await this.detachDiscordIdFromAttendance(id, discordId);
+    }
+
+    // Teammates are rebuilt from the remaining accounts' history, so the old
+    // set has to go first or it would keep people they only met on the
+    // detached account.
     await this.clearTeammates(discordId);
 
+    const totals = await this.aggregateStats(remaining);
     await this.db.collection(COLLECTIONS.players).doc(discordId).update({
-      steamId32: null,
-      linkedAt: null,
-      linkSource: null,
-      gamesPlayed: 0,
-      nightsPlayed: 0,
-      heroesPlayed: 0,
+      steamIds: remaining,
+      steamId32: remaining[0] ?? null,
+      linkedAt: remaining.length ? (player?.linkedAt ?? null) : null,
+      linkSource: remaining.length ? (player?.linkSource ?? null) : null,
+      gamesPlayed: totals.gamesPlayed,
+      nightsPlayed: totals.nightsPlayed,
+      heroesPlayed: totals.heroesPlayed,
       distinctTeammates: 0,
-      lastPlayedAt: null,
+      lastPlayedAt: totals.lastPlayedOn,
     });
 
-    logger.info(`Unlinked ${discordId} from steam ${steamId32} (${gamesDetached} rows detached)`);
-    return { ok: true, steamId32, gamesDetached };
+    logger.info(
+      `Unlinked ${removed.join(', ')} from ${discordId} ` +
+        `(${remaining.length} account(s) remaining, ${gamesDetached} rows detached)`
+    );
+    return { ok: true, removed, remaining, gamesDetached };
   }
 
   /** Remove a Discord ID from a Steam ID's attendance rows. Returns the count. */
@@ -929,17 +1047,33 @@ export class InhouseStore {
     await ref.set(record);
 
     if (input.kind === 'ban') {
+      // A ban follows the PERSON, not the account they happened to be on.
+      // Indexing only the offending Steam ID would let anyone evade it by
+      // logging into their alt, which is the single easiest way to make the
+      // whole moderation system pointless.
+      const steamIds = new Set<string>(steamId32 ? [steamId32] : []);
+
+      const owner = discordId
+        ? await this.getPlayer(discordId)
+        : steamId32
+          ? await this.findPlayerBySteamId(steamId32)
+          : null;
+      for (const id of owner?.steamIds ?? []) steamIds.add(id);
+
       const batch = this.db.batch();
       const indexEntry = { moderationId: ref.id, expiresAt, createdAt: record.createdAt };
-      if (discordId) {
-        batch.set(this.db.collection(COLLECTIONS.bans).doc(discordBanKey(discordId)), indexEntry);
+      const banDiscordId = discordId ?? owner?.discordId ?? null;
+
+      if (banDiscordId) {
+        batch.set(this.db.collection(COLLECTIONS.bans).doc(discordBanKey(banDiscordId)), indexEntry);
       }
-      if (steamId32) {
-        batch.set(this.db.collection(COLLECTIONS.bans).doc(steamBanKey(steamId32)), indexEntry);
+      for (const id of steamIds) {
+        batch.set(this.db.collection(COLLECTIONS.bans).doc(steamBanKey(id)), indexEntry);
       }
       await batch.commit();
+
       logger.warn(
-        `Ban recorded: discord=${discordId ?? '—'} steam=${steamId32 ?? '—'} ` +
+        `Ban recorded: discord=${banDiscordId ?? '—'} steam=[${[...steamIds].join(', ') || '—'}] ` +
           `gap=${record.identityGap} expires=${expiresAt ?? 'never'}`
       );
     }
@@ -955,12 +1089,24 @@ export class InhouseStore {
     const record = snap.data() as ModerationRecord;
     await ref.update({ revokedAt: now(), revokedBy: adminId });
 
+    // Clear every key the ban wrote, including alts — otherwise an unban
+    // restores one account and silently leaves the others locked out.
+    const owner = record.subjectDiscordId
+      ? await this.getPlayer(record.subjectDiscordId)
+      : record.subjectSteamId32
+        ? await this.findPlayerBySteamId(record.subjectSteamId32)
+        : null;
+
+    const steamIds = new Set<string>(record.subjectSteamId32 ? [record.subjectSteamId32] : []);
+    for (const id of owner?.steamIds ?? []) steamIds.add(id);
+
     const batch = this.db.batch();
-    if (record.subjectDiscordId) {
-      batch.delete(this.db.collection(COLLECTIONS.bans).doc(discordBanKey(record.subjectDiscordId)));
+    const banDiscordId = record.subjectDiscordId ?? owner?.discordId ?? null;
+    if (banDiscordId) {
+      batch.delete(this.db.collection(COLLECTIONS.bans).doc(discordBanKey(banDiscordId)));
     }
-    if (record.subjectSteamId32) {
-      batch.delete(this.db.collection(COLLECTIONS.bans).doc(steamBanKey(record.subjectSteamId32)));
+    for (const id of steamIds) {
+      batch.delete(this.db.collection(COLLECTIONS.bans).doc(steamBanKey(id)));
     }
     await batch.commit();
   }
@@ -1075,20 +1221,58 @@ export class InhouseStore {
   }
 
   /**
-   * Attendance figures for a Steam ID, computed from the ledger.
+   * Attendance figures across one or more Steam accounts.
    *
-   * Works for players who have never linked a Discord account, which is the
-   * majority: most people hear about a game, find the lobby in Dota's browser
-   * and play, without ever pressing anything on Discord or the website. Their
-   * `inhousePlayers` profile does not exist and their counters are never
-   * incremented — but the ledger has every game they played, because attendance
-   * is derived from the match roster rather than from signups.
+   * Nights and heroes are deduplicated across accounts: playing two games on
+   * two different accounts on the same evening is one night, not two.
+   */
+  async aggregateStats(steamIds: string[]): Promise<{
+    gamesPlayed: number;
+    nightsPlayed: number;
+    heroesPlayed: number;
+    firstPlayedOn: string | null;
+    lastPlayedOn: string | null;
+  }> {
+    if (!steamIds.length) {
+      return { gamesPlayed: 0, nightsPlayed: 0, heroesPlayed: 0, firstPlayedOn: null, lastPlayedOn: null };
+    }
+
+    const histories = await Promise.all(steamIds.map((id) => this.listAttendanceForSteamId(id)));
+    const all = histories.flat();
+
+    const nights = new Set(all.map((r) => r.playedOn));
+    const heroes = new Set(all.filter((r) => r.heroId !== null).map((r) => r.heroId));
+    const days = [...nights].sort();
+
+    return {
+      gamesPlayed: all.length,
+      nightsPlayed: nights.size,
+      heroesPlayed: heroes.size,
+      firstPlayedOn: days[0] ?? null,
+      lastPlayedOn: days[days.length - 1] ?? null,
+    };
+  }
+
+  /**
+   * Everything a profile needs for whoever plays on a given Steam account.
    *
-   * Anything ranking or listing players must use this rather than
-   * `inhousePlayers`, or it silently covers only the linked minority.
+   * Resolves the person first, then aggregates across *all* their accounts —
+   * so someone who walks in on their smurf still sees their real totals, and
+   * the website never shows two half-profiles for one person.
+   *
+   * Works for players who have never linked, which is the majority: most
+   * people hear about a game, find the lobby in Dota's browser and play,
+   * without ever pressing anything on Discord. Their `inhousePlayers` document
+   * does not exist and their counters are never incremented — but the ledger
+   * has every game, because attendance is derived from the match roster rather
+   * than from signups.
+   *
+   * Anything ranking or listing players must use this rather than reading
+   * `inhousePlayers` directly, or it silently covers only the linked minority
+   * and splits people with alts in two.
    */
   async getStatsForSteamId(steamId32: string): Promise<{
-    steamId32: string;
+    steamIds: string[];
     gamesPlayed: number;
     nightsPlayed: number;
     heroesPlayed: number;
@@ -1096,25 +1280,18 @@ export class InhouseStore {
     lastPlayedOn: string | null;
     linked: boolean;
     discordId: string | null;
+    displayName: string | null;
   }> {
-    const [history, player] = await Promise.all([
-      this.listAttendanceForSteamId(steamId32),
-      this.findPlayerBySteamId(steamId32),
-    ]);
-
-    const nights = new Set(history.map((r) => r.playedOn));
-    const heroes = new Set(history.filter((r) => r.heroId !== null).map((r) => r.heroId));
-    const days = [...nights].sort();
+    const player = await this.findPlayerBySteamId(steamId32);
+    const steamIds = player?.steamIds?.length ? player.steamIds : [steamId32];
+    const totals = await this.aggregateStats(steamIds);
 
     return {
-      steamId32,
-      gamesPlayed: history.length,
-      nightsPlayed: nights.size,
-      heroesPlayed: heroes.size,
-      firstPlayedOn: days[0] ?? null,
-      lastPlayedOn: days[days.length - 1] ?? null,
+      steamIds,
+      ...totals,
       linked: player !== null,
       discordId: player?.discordId ?? null,
+      displayName: player?.discordName ?? null,
     };
   }
 
