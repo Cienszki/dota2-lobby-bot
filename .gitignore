@@ -12,3 +12,6 @@ logs/
 # OS noise
 .DS_Store
 *.log
+
+# Claude Code per-machine settings (permission grants, not shared config)
+.claude/settings.local.json
