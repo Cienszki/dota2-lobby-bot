@@ -408,9 +408,15 @@ guild member, the match is ambiguous, that Discord user already has a
 claim is re-checked again on confirm, because minutes may have passed.
 
 An existing link is never silently overwritten. Correcting a mistake is
-self-service: **`!unlink` in any lobby**, or `/inhouse unlink` on Discord. It
-takes no argument — the bot already knows which Steam account typed it, so you
-can only ever unlink your own. No admin screen needed for this.
+self-service, with two scopes:
+
+| | Removes | Why |
+|---|---|---|
+| `!unlink` in a lobby | just the account you are playing on | The bot knows which Steam ID typed it, so it can be surgical — fixing a typo on a smurf doesn't cost you your main. |
+| `/inhouse unlink` on Discord | **all** your accounts | One person has one Discord account, so "unlink me" means all of them. Nothing to disambiguate. |
+
+Neither takes a target: you can only ever unlink your own accounts. No admin
+screen needed for this.
 
 Handled entirely by the bot ([`linking.ts`](../src/discord/linking.ts)); nothing
 for the website to build.

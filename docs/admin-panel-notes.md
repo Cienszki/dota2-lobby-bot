@@ -220,6 +220,7 @@ To be explicit, so nobody builds these twice:
 - Publishing — available from the host panel button, `!publish`, and the website.
 - Starting a match — `!start` from any of the ten players, or the host panel.
 - Team selection — players seat themselves in the lobby.
-- Fixing a mistaken Steam link — self-service via `!unlink` in any lobby, or
-  `/inhouse unlink`. No admin involvement needed.
+- Fixing a mistaken Steam link — self-service. `!unlink` in a lobby removes the
+  account you are playing on; `/inhouse unlink` removes all of them. No admin
+  involvement needed.
 - Kicking — `!kick` for admins in-lobby; ban enforcement is automatic.

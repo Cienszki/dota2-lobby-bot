@@ -249,32 +249,26 @@ export class InteractionRouter {
   private async unlinkAccount(interaction: ChatInputCommandInteraction): Promise<void> {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-    const player = await this.games.data.getPlayer(interaction.user.id);
-    const linked = player?.steamIds ?? [];
+    // Detaches every account, deliberately. One real person has one Discord
+    // account and may play on several Steam ones, so "unlink me" from Discord
+    // means all of them — there is nothing here to disambiguate against.
+    //
+    // `!unlink` typed in a lobby is the surgical version: the bot knows which
+    // account is sitting in front of it, so it removes only that one.
+    const result = await this.games.data.unlinkSteamAccount(interaction.user.id);
 
-    if (!linked.length) {
+    if (!result.ok) {
       await interaction.editReply({ content: "You don't have a Steam account linked." });
       return;
     }
 
-    // With several accounts, `/inhouse unlink` can't tell which one they mean.
-    // `!unlink` typed in a lobby can, so point them there rather than guessing
-    // and detaching the wrong one.
-    if (linked.length > 1) {
-      await interaction.editReply({
-        content:
-          `You have ${linked.length} Steam accounts linked (\`${linked.join('`, `')}\`).\n` +
-          `Type \`!unlink\` in a lobby while playing on the one you want to remove — ` +
-          `that way there's no doubt which it is.`,
-      });
-      return;
-    }
-
-    const result = await this.games.data.unlinkSteamAccount(interaction.user.id);
+    const removed = result.removed;
     await interaction.editReply({
-      content: result.ok
-        ? `Unlinked \`${result.removed[0]}\`. Use \`/inhouse link\`, or type \`!link <your discord name>\` in a lobby, to connect the right one.`
-        : "You don't have a Steam account linked.",
+      content:
+        `Unlinked ${removed.length === 1 ? 'your Steam account' : `all ${removed.length} of your Steam accounts`} ` +
+        `(\`${removed.join('`, `')}\`).\n` +
+        `Use \`/inhouse link\`, or type \`!link <your discord name>\` in a lobby, to connect them again — ` +
+        `your games are still on record and will come back with you.`,
     });
   }
 
