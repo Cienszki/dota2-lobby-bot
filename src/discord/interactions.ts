@@ -83,6 +83,8 @@ export class InteractionRouter {
         return this.listGames(interaction);
       case 'link':
         return this.linkAccount(interaction);
+      case 'unlink':
+        return this.unlinkAccount(interaction);
       case 'stats':
         return this.showStats(interaction);
       case 'ping':
@@ -214,6 +216,29 @@ export class InteractionRouter {
         `Sign in at ${this.games.site}/link to connect your Steam account — ` +
           `or type \`!link\` in any inhouse lobby to get a one-time code.`
       ),
+    });
+  }
+
+  /**
+   * Correct a mistaken link from Discord.
+   *
+   * The lobby command `!unlink` does the same thing; this exists because people
+   * often notice the mistake later, when they are nowhere near a lobby.
+   */
+  private async unlinkAccount(interaction: ChatInputCommandInteraction): Promise<void> {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    const player = await this.games.data.getPlayer(interaction.user.id);
+    if (!player?.steamId32) {
+      await interaction.editReply({ content: "You don't have a Steam account linked." });
+      return;
+    }
+
+    const result = await this.games.data.unlinkSteamAccount(interaction.user.id);
+    await interaction.editReply({
+      content: result.ok
+        ? `Unlinked \`${result.steamId32}\`. Use \`/inhouse link\`, or type \`!link <your discord name>\` in a lobby, to connect the right one.`
+        : "You don't have a Steam account linked.",
     });
   }
 

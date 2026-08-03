@@ -116,9 +116,6 @@ Also needed:
 - Warning list with DM history. Warnings carry no functional effect and exist so
   a ban is never the first conversation.
 - Ban revocation (`revokeModerationRecord` clears the enforcement index).
-- **Re-link a Steam account to a different Discord user.** The in-lobby
-  `!link <name>` flow deliberately refuses to overwrite an existing link, so
-  correcting a mistake needs an admin action.
 - Appeal handling and a decision on whether the ban list is member-visible.
   **Write this policy down before the first incident, not after.**
 - Report queue fed by `inhouse_report_filed`.
@@ -223,4 +220,6 @@ To be explicit, so nobody builds these twice:
 - Publishing — available from the host panel button, `!publish`, and the website.
 - Starting a match — `!start` from any of the ten players, or the host panel.
 - Team selection — players seat themselves in the lobby.
+- Fixing a mistaken Steam link — self-service via `!unlink` in any lobby, or
+  `/inhouse unlink`. No admin involvement needed.
 - Kicking — `!kick` for admins in-lobby; ban enforcement is automatic.

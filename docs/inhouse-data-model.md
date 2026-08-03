@@ -56,6 +56,15 @@ they are not interchangeable.
 Profile and cumulative counters. **Every counter is monotonic and never decays** —
 a number that drops when you stop playing punishes people for having a life.
 
+Exists only for players who linked a Steam account, which is a minority: most
+people play without ever touching Discord. Anything ranking or listing players
+must use `getStatsForSteamId()`, which derives from the ledger and covers
+everyone.
+
+The one case where counters do reset is `unlinkSteamAccount()`. That is not
+decay — those numbers were attributed from a Steam account that is no longer
+this person's, and re-linking correctly restores them from the ledger.
+
 `…/teammates/{steamId32}` is a sub-collection rather than an array, so the write
 is idempotent and the document can't grow without bound. `distinctTeammates` is
 the denormalized count. Note it is a *count*: there is deliberately no public

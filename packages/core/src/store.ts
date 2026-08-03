@@ -757,6 +757,87 @@ export class InhouseStore {
     return { ...(snap.data() as InhousePlayer), ...patch };
   }
 
+  /**
+   * Sever the link between a Discord profile and its Steam account.
+   *
+   * This is how a mistaken link gets corrected, and it is deliberately
+   * self-service: the person holding the Steam account types `!unlink` in a
+   * lobby, and the bot knows which Steam ID that is. Nobody can unlink anyone
+   * else, and no admin is needed.
+   *
+   * The derived counters are reset to zero rather than left in place. That
+   * looks like it violates the "counters never decay" rule (§10), but it
+   * isn't decay — those numbers were *attributed* from a Steam account that is
+   * no longer this person's, so keeping them would credit them with someone
+   * else's games. Re-linking correctly restores the right totals from the
+   * ledger, because attendance is keyed on Steam ID and survives all of this.
+   *
+   * `gamesPublished` is kept: publishing is something the Discord account did,
+   * not something the Steam account did.
+   */
+  async unlinkSteamAccount(
+    discordId: string
+  ): Promise<{ ok: boolean; steamId32: string | null; gamesDetached: number }> {
+    const player = await this.getPlayer(discordId);
+    if (!player?.steamId32) return { ok: false, steamId32: null, gamesDetached: 0 };
+
+    const steamId32 = player.steamId32;
+
+    const gamesDetached = await this.detachDiscordIdFromAttendance(steamId32, discordId);
+    await this.clearTeammates(discordId);
+
+    await this.db.collection(COLLECTIONS.players).doc(discordId).update({
+      steamId32: null,
+      linkedAt: null,
+      linkSource: null,
+      gamesPlayed: 0,
+      nightsPlayed: 0,
+      heroesPlayed: 0,
+      distinctTeammates: 0,
+      lastPlayedAt: null,
+    });
+
+    logger.info(`Unlinked ${discordId} from steam ${steamId32} (${gamesDetached} rows detached)`);
+    return { ok: true, steamId32, gamesDetached };
+  }
+
+  /** Remove a Discord ID from a Steam ID's attendance rows. Returns the count. */
+  private async detachDiscordIdFromAttendance(
+    steamId32: string,
+    discordId: string
+  ): Promise<number> {
+    const snap = await this.db
+      .collection(COLLECTIONS.attendance)
+      .where('steamId32', '==', steamId32)
+      .get();
+
+    const rows = snap.docs.filter((d) => (d.data() as AttendanceRecord).discordId === discordId);
+    for (let i = 0; i < rows.length; i += 450) {
+      const batch = this.db.batch();
+      for (const doc of rows.slice(i, i + 450)) batch.update(doc.ref, { discordId: null });
+      await batch.commit();
+    }
+    return rows.length;
+  }
+
+  /** Drop the teammates sub-collection backing `distinctTeammates`. */
+  private async clearTeammates(discordId: string): Promise<void> {
+    const collection = this.db
+      .collection(COLLECTIONS.players)
+      .doc(discordId)
+      .collection('teammates');
+
+    // Paged rather than fetched whole: a regular accumulates hundreds of these.
+    for (;;) {
+      const snap = await collection.limit(450).get();
+      if (snap.empty) return;
+
+      const batch = this.db.batch();
+      for (const doc of snap.docs) batch.delete(doc.ref);
+      await batch.commit();
+    }
+  }
+
   // ─── Moderation (§2) ───────────────────────────────────────────────────────
 
   /**

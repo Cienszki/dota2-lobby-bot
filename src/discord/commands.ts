@@ -62,6 +62,11 @@ export const COMMANDS = [
       sub.setName('link').setDescription('Connect your Steam account')
     )
     .addSubcommand((sub) =>
+      sub
+        .setName('unlink')
+        .setDescription('Disconnect your Steam account (also: type !unlink in any lobby)')
+    )
+    .addSubcommand((sub) =>
       sub.setName('stats').setDescription('Your attendance numbers')
     )
     .addSubcommand((sub) =>

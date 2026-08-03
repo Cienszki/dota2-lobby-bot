@@ -79,6 +79,14 @@ export interface CommandHooks {
     discordQuery: string
   ) => Promise<{ message: string }>;
 
+  /**
+   * Disconnect this Steam account from whatever Discord profile holds it.
+   *
+   * Takes no target: you can only unlink the account you are sitting in the
+   * lobby with, which is what makes it safe to hand to everyone.
+   */
+  unlinkSteam: (steamId32: string, playerName: string) => Promise<{ message: string }>;
+
   /** Route a player report to admins. Does nothing else, by design. */
   fileReport: (input: {
     reporterSteamId32: string;
@@ -244,6 +252,7 @@ export class LobbyCommandRouter {
     this.add('start', { tier: 'everyone', help: '!start', handler: (c) => this.start(c) });
     this.add('cancel', { tier: 'everyone', help: '!cancel', handler: (c) => this.cancel(c) });
     this.add('link', { tier: 'everyone', help: '!link [discord name]', handler: (c) => this.link(c) });
+    this.add('unlink', { tier: 'everyone', help: '!unlink', handler: (c) => this.unlink(c) });
     this.add('stats', { tier: 'everyone', help: '!stats', handler: (c) => this.stats(c) });
     this.add('report', { tier: 'everyone', help: '!report <name>', handler: (c) => this.report(c) });
     this.add('help', { tier: 'everyone', help: '!help', handler: (c) => this.help(c) });
@@ -359,6 +368,19 @@ export class LobbyCommandRouter {
     );
   }
 
+  /**
+   * Correct a mistaken link.
+   *
+   * Deliberately takes no argument: the bot already knows which Steam account
+   * typed this, so you can only ever unlink your own. That makes it safe for
+   * everyone to use, needs no admin, and needs no confirmation — it is
+   * immediately reversible with `!link` again.
+   */
+  private async unlink(ctx: CommandContext): Promise<void> {
+    const result = await this.hooks.unlinkSteam(ctx.steamId32, ctx.playerName);
+    await this.hooks.reply(result.message);
+  }
+
   private async stats(ctx: CommandContext): Promise<void> {
     const s = await this.hooks.statsFor(ctx.steamId32);
     if (!s.linked && s.gamesPlayed === 0) {
@@ -402,7 +424,7 @@ export class LobbyCommandRouter {
 
     // Genuinely short. The full list lives on the website.
     const isHost = ctx.game.initiatorSteamId32 === ctx.steamId32;
-    const base = '!status !start !stats !link !report';
+    const base = '!status !start !stats !link !unlink !report';
     await this.hooks.reply(isHost ? `${base} · host: !publish !settings !lock !host` : base);
   }
 

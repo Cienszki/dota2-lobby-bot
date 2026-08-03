@@ -635,6 +635,31 @@ export class InhouseSession {
 
       issueLinkCode: (steamId32, playerName) => issueLinkCode(this.store, steamId32, playerName),
 
+      unlinkSteam: async (steamId32, playerName) => {
+        const player = await this.store.findPlayerBySteamId(steamId32);
+        if (!player) {
+          return { message: `${playerName}: this Steam account is not linked to anything.` };
+        }
+
+        const result = await this.store.unlinkSteamAccount(player.discordId);
+        if (!result.ok) {
+          return { message: `${playerName}: this Steam account is not linked to anything.` };
+        }
+
+        await this.emit({
+          type: 'inhouse_account_unlinked',
+          gameId: this.game.id,
+          steamId32,
+          discordId: player.discordId,
+          gamesDetached: result.gamesDetached,
+          timestamp: new Date().toISOString(),
+        });
+
+        return {
+          message: `${playerName}: unlinked. Type !link <your discord name> to connect the right account.`,
+        };
+      },
+
       requestDiscordLink: async (steamId32, playerName, discordQuery) => {
         // Already linked? Say so rather than sending a pointless DM.
         const existing = await this.store.findPlayerBySteamId(steamId32);

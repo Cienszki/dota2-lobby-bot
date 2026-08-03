@@ -365,9 +365,13 @@ guild member, the match is ambiguous, that Discord user already has a
 *different* Steam account linked, or this Steam account is already linked. The
 claim is re-checked again on confirm, because minutes may have passed.
 
-Handled entirely by the bot ([`linking.ts`](../src/discord/linking.ts)). Nothing
-for the website to build — but the admin panel needs a way to *change* an
-existing link, since that flow deliberately refuses to overwrite one.
+An existing link is never silently overwritten. Correcting a mistake is
+self-service: **`!unlink` in any lobby**, or `/inhouse unlink` on Discord. It
+takes no argument — the bot already knows which Steam account typed it, so you
+can only ever unlink your own. No admin screen needed for this.
+
+Handled entirely by the bot ([`linking.ts`](../src/discord/linking.ts)); nothing
+for the website to build.
 
 **Requires the Server Members Intent**, enabled in the Discord developer portal
 as well as in code — member lookup by name fails without it.
