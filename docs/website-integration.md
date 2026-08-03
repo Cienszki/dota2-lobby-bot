@@ -72,6 +72,23 @@ forgot the `published` filter. Write a test in your first week: create an
 unpublished game that is still `open`, hit every public route and API endpoint,
 and assert it appears nowhere. Then finish it and assert it appears.
 
+**Publishing also changes the Dota lobby itself**, which is what makes the most
+common join path work:
+
+| | Lobby visibility | Findable in Dota's lobby browser |
+|---|---|---|
+| unpublished | Unlisted (2) | no — only people the host tells |
+| published | Public (0) | **yes** — password still required to enter |
+
+Derived, never configured — `lobbyVisibilityFor(published)` in the shared
+package. The worker reconciles it on publish and on every tick, so publishing
+from the website makes the lobby browsable within ~15 seconds without you doing
+anything.
+
+This matters more than it looks. Most players join by opening Dota and finding
+the lobby in the browser, so a published game left Unlisted is invisible to
+everyone the host didn't personally message.
+
 **One honest caveat to communicate accurately:** inhouses run as league matches,
 so an unpublished game *is* findable on OpenDota or Dotabuff by someone
 determined, even while it is being played. The promise is "the bot never
@@ -256,13 +273,39 @@ Everything else depends on this, so build it first.
 
 ### 3.1 The identity model
 
-- **Discord ID is the primary key.** `inhousePlayers/{discordId}`.
-- **Steam ID (32-bit) is optional** and may be absent forever.
-- Everything must degrade gracefully for an unlinked player.
+**Most players never touch Discord or the website.** They hear about a game —
+from the announcement, or because the host told them — then open Dota, find the
+lobby in the in-game browser, type the password and play. They click nothing.
 
-`inhouseGames/{id}/memberships/{steamId32}` is keyed on Steam ID precisely
-because unlinked players appear in lobbies and must be recorded anyway — for ban
-identity capture and for retroactive credit when they eventually link.
+Design for that as the *normal* case, not the edge case:
+
+- **Steam ID (32-bit) is the identity that always exists.** Memberships,
+  attendance and ban enforcement are all keyed on it.
+- **Discord ID is the optional profile key.** `inhousePlayers/{discordId}`
+  exists only for people who linked, and may never exist for a regular.
+- Linking is an upgrade, not a prerequisite. It buys held slots, automatic
+  invites, waitlist promotion and nudges — nothing more.
+
+`inhouseGames/{id}/memberships/{steamId32}` is keyed on Steam ID precisely so an
+unlinked walk-in is still recorded — for ban identity capture and for
+retroactive credit if they ever do link.
+
+**The consequence that bites:** `inhousePlayers` counters
+(`gamesPlayed`, `nightsPlayed`, …) are only incremented for linked players. A
+leaderboard or profile built on that collection silently covers the linked
+minority and looks broken to everyone else.
+
+Derive from the ledger instead:
+
+```ts
+const stats = await store.getStatsForSteamId(steamId32);
+// { gamesPlayed, nightsPlayed, heroesPlayed, firstPlayedOn, lastPlayedOn,
+//   linked, discordId }
+```
+
+That works for everyone who has ever played, linked or not. Player pages should
+be addressable by Steam ID, with the Discord profile as extra detail when it
+exists — not the other way round.
 
 ### 3.2 Discord OAuth — and the free Steam link
 
@@ -306,6 +349,28 @@ client secret.
    (`https://steamcommunity.com/openid/id/{steam64}`).
 
 Store `linkSource: 'steam_openid'`.
+
+### 3.3a `!link <discord name>` — the path most people will use
+
+Typed in lobby chat. The bot resolves the name against the guild and DMs that
+user a Confirm / No prompt; pressing Confirm links the accounts and runs the
+retroactive backfill.
+
+It is a **claim, not an assignment** — nothing is written until the named person
+confirms in their own DMs. Without that, `!link <victim>` would let anyone
+attach their Steam account to someone else's profile and inherit their history.
+
+Refused up front, with a line back to the lobby, when: the name matches no
+guild member, the match is ambiguous, that Discord user already has a
+*different* Steam account linked, or this Steam account is already linked. The
+claim is re-checked again on confirm, because minutes may have passed.
+
+Handled entirely by the bot ([`linking.ts`](../src/discord/linking.ts)). Nothing
+for the website to build — but the admin panel needs a way to *change* an
+existing link, since that flow deliberately refuses to overwrite one.
+
+**Requires the Server Members Intent**, enabled in the Discord developer portal
+as well as in code — member lookup by name fails without it.
 
 ### 3.4 Link codes from inside the Dota lobby
 

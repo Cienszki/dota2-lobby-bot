@@ -169,6 +169,31 @@ export class InhouseStore {
     this.adminCache = null;
   }
 
+  // ─── Worker command queue ──────────────────────────────────────────────────
+
+  /**
+   * Queue a command for the lobby worker holding a given Steam account.
+   *
+   * `createdAt` must be an ISO string: the worker parses it with `new Date()`
+   * and expires anything older than five minutes. A Firestore Timestamp here
+   * silently produces a command that is never executed.
+   */
+  async enqueueBotCommand(
+    botAccountId: string,
+    command: Record<string, unknown>
+  ): Promise<void> {
+    await this.db
+      .collection('botCommands')
+      .doc(botAccountId)
+      .collection('queue')
+      .add({
+        botAccountId,
+        command,
+        status: 'pending',
+        createdAt: now(),
+      });
+  }
+
   // ─── Games ─────────────────────────────────────────────────────────────────
 
   async getGame(gameId: string): Promise<InhouseGame | null> {
@@ -966,6 +991,50 @@ export class InhouseStore {
       await batch.commit();
     }
     logger.info(`Attached ${discordId} to ${docs.length} historical attendance rows`);
+  }
+
+  /**
+   * Attendance figures for a Steam ID, computed from the ledger.
+   *
+   * Works for players who have never linked a Discord account, which is the
+   * majority: most people hear about a game, find the lobby in Dota's browser
+   * and play, without ever pressing anything on Discord or the website. Their
+   * `inhousePlayers` profile does not exist and their counters are never
+   * incremented — but the ledger has every game they played, because attendance
+   * is derived from the match roster rather than from signups.
+   *
+   * Anything ranking or listing players must use this rather than
+   * `inhousePlayers`, or it silently covers only the linked minority.
+   */
+  async getStatsForSteamId(steamId32: string): Promise<{
+    steamId32: string;
+    gamesPlayed: number;
+    nightsPlayed: number;
+    heroesPlayed: number;
+    firstPlayedOn: string | null;
+    lastPlayedOn: string | null;
+    linked: boolean;
+    discordId: string | null;
+  }> {
+    const [history, player] = await Promise.all([
+      this.listAttendanceForSteamId(steamId32),
+      this.findPlayerBySteamId(steamId32),
+    ]);
+
+    const nights = new Set(history.map((r) => r.playedOn));
+    const heroes = new Set(history.filter((r) => r.heroId !== null).map((r) => r.heroId));
+    const days = [...nights].sort();
+
+    return {
+      steamId32,
+      gamesPlayed: history.length,
+      nightsPlayed: nights.size,
+      heroesPlayed: heroes.size,
+      firstPlayedOn: days[0] ?? null,
+      lastPlayedOn: days[days.length - 1] ?? null,
+      linked: player !== null,
+      discordId: player?.discordId ?? null,
+    };
   }
 
   async hasAttendance(gameId: string): Promise<boolean> {

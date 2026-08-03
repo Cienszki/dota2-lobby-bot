@@ -313,16 +313,7 @@ export class GameService {
 
   /** Queue a command for the worker that owns a lobby. */
   async dispatch(botAccountId: string, command: Record<string, unknown>): Promise<void> {
-    await this.db
-      .collection('botCommands')
-      .doc(botAccountId)
-      .collection('queue')
-      .add({
-        botAccountId,
-        command,
-        status: 'pending',
-        createdAt: new Date().toISOString(),
-      });
+    await this.store.enqueueBotCommand(botAccountId, command);
   }
 
   /** Slots a member of the public could still take, for card footers. */

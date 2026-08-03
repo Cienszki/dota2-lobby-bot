@@ -101,6 +101,33 @@ export const SERVER_REGION_NAMES: Record<number, string> = {
 /** Valid DotaTV delays, in seconds — the GC only accepts these four. */
 export const DOTA_TV_DELAYS = [10, 120, 300, 900] as const;
 
+/** DOTALobbyVisibility. */
+export const LOBBY_VISIBILITY = {
+  public: 0,
+  friends: 1,
+  unlisted: 2,
+} as const;
+
+/**
+ * Lobby visibility follows publication, and is derived rather than configured.
+ *
+ * This is load-bearing for the most common way people actually join: they see
+ * the game mentioned, open Dota, and find the lobby in the in-game browser
+ * without ever touching Discord or the website.
+ *
+ *   unpublished → Unlisted. Invisible in the browser, so only the people the
+ *                 host tells can find it. That is what "choose who to hear
+ *                 about it first" means in practice.
+ *   published   → Public. Listed in the browser and joinable by anyone with
+ *                 the password, which is the whole point of publishing.
+ *
+ * The password still gates entry in both cases; visibility only controls
+ * whether the lobby is *discoverable*.
+ */
+export function lobbyVisibilityFor(published: boolean): number {
+  return published ? LOBBY_VISIBILITY.public : LOBBY_VISIBILITY.unlisted;
+}
+
 // ─── Defaults ────────────────────────────────────────────────────────────────
 
 /**
@@ -127,7 +154,6 @@ export const DEFAULT_SETTINGS: ResolvedSettings = {
   fillWithBots: false,
   allowSpectators: true,
   pauseSetting: 1,
-  visibility: 2, // unlisted — the lobby password is the gate
 
   reservationTtlSeconds: 300,
   idleLobbyExpiryMinutes: 45,
@@ -238,7 +264,6 @@ export function resolveSettings(
     fillWithBots: bool(merged.fillWithBots, base.fillWithBots),
     allowSpectators: bool(merged.allowSpectators, base.allowSpectators),
     pauseSetting: num(merged.pauseSetting, base.pauseSetting),
-    visibility: num(merged.visibility, base.visibility),
 
     reservationTtlSeconds: num(merged.reservationTtlSeconds, base.reservationTtlSeconds),
     idleLobbyExpiryMinutes: num(merged.idleLobbyExpiryMinutes, base.idleLobbyExpiryMinutes),

@@ -25,9 +25,13 @@ wizard have exactly one field.
 | `leagueId` | `0` | **Must be set.** See §3 below. |
 | `selectionPriorityRules` | `1` | 1 = coin flip, 0 = manual. |
 | `immortalDraft` | `false` | **Currently a no-op** — the bundled GC schema has no field for it, so it never reaches the lobby. Players seat themselves. |
+
+Lobby visibility is **not** in this list: it is derived from `published`
+(Unlisted while filling privately, Public once published) so a published game
+appears in Dota's in-game lobby browser. See `lobbyVisibilityFor` in the shared
+package.
 | `cheatsEnabled` / `fillWithBots` | `false` | |
 | `allowSpectators` | `true` | |
-| `visibility` | `2` (unlisted) | |
 | `reservationTtlSeconds` | `300` | Instrument and let the data move it. |
 | `idleLobbyExpiryMinutes` | `45` | |
 | `autoPublishNudgeMinutes` | `20` | |
@@ -112,6 +116,9 @@ Also needed:
 - Warning list with DM history. Warnings carry no functional effect and exist so
   a ban is never the first conversation.
 - Ban revocation (`revokeModerationRecord` clears the enforcement index).
+- **Re-link a Steam account to a different Discord user.** The in-lobby
+  `!link <name>` flow deliberately refuses to overwrite an existing link, so
+  correcting a mistake needs an admin action.
 - Appeal handling and a decision on whether the ban list is member-visible.
   **Write this policy down before the first incident, not after.**
 - Report queue fed by `inhouse_report_filed`.

@@ -14,7 +14,7 @@
 // or the website all converge on the same state change.
 
 import type { DotaClient, LobbyChatMessage, LobbyPlayerInfo } from '../dota-client.js';
-import { InhouseStore, LOBBY_CAPACITY, ingestMatchResult, issueLinkCode, logger } from '@dota2inhouse/core';
+import { InhouseStore, LOBBY_CAPACITY, LOBBY_VISIBILITY, lobbyVisibilityFor, ingestMatchResult, issueLinkCode, logger } from '@dota2inhouse/core';
 import type { InhouseGame, ResolvedSettings, TeamSide } from '@dota2inhouse/core';
 import { BanGuard } from './ban-guard.js';
 import { LobbyCommandRouter, type CommandHooks } from './chat-commands.js';
@@ -53,6 +53,8 @@ export class InhouseSession {
   private syncing = false;
   /** Serialized last-written slot snapshot, so unchanged states cost nothing. */
   private lastSlotFingerprint = '';
+  /** Visibility currently applied to the Dota lobby, to avoid redundant writes. */
+  private appliedVisibility: number | null = null;
 
   constructor(
     game: InhouseGame,
@@ -422,6 +424,7 @@ export class InhouseSession {
       await this.refresh();
       if (this.game.state !== 'open' && this.game.state !== 'ready') return;
 
+      await this.reconcileLobbyVisibility();
       await this.expireReservations();
       await this.backfillOpenSlots();
       await this.checkPublishNudge();
@@ -632,6 +635,26 @@ export class InhouseSession {
 
       issueLinkCode: (steamId32, playerName) => issueLinkCode(this.store, steamId32, playerName),
 
+      requestDiscordLink: async (steamId32, playerName, discordQuery) => {
+        // Already linked? Say so rather than sending a pointless DM.
+        const existing = await this.store.findPlayerBySteamId(steamId32);
+        if (existing) {
+          return { message: `${playerName}: this Steam account is already linked.` };
+        }
+
+        await this.emit({
+          type: 'inhouse_link_requested',
+          gameId: this.game.id,
+          steamId32,
+          playerName,
+          discordQuery,
+          timestamp: new Date().toISOString(),
+        });
+        return {
+          message: `${playerName}: sent a confirmation to "${discordQuery}" on Discord — they need to accept it.`,
+        };
+      },
+
       fileReport: async (input) => {
         // Routes to admins and does nothing else, by design (§2).
         await this.emit({
@@ -694,12 +717,13 @@ export class InhouseSession {
             linked: true,
           };
         }
-        // Unlinked players still have a match history — the league data knows
-        // them even though they've never signed in (§3).
-        const history = await this.store.listAttendanceForSteamId(steamId32);
+        // Unlinked players still have a full match history — the league data
+        // knows them even though they've never signed in (§3). This is the
+        // common case, not the exception.
+        const stats = await this.store.getStatsForSteamId(steamId32);
         return {
-          gamesPlayed: history.length,
-          nightsPlayed: new Set(history.map((r) => r.playedOn)).size,
+          gamesPlayed: stats.gamesPlayed,
+          nightsPlayed: stats.nightsPlayed,
           distinctTeammates: 0,
           gamesPublished: 0,
           linked: false,
@@ -726,6 +750,7 @@ export class InhouseSession {
       dotaTvDelay: settings.dotaTvDelay,
       selectionPriorityRules: settings.selectionPriorityRules,
       leagueId: settings.leagueId || undefined,
+      visibility: lobbyVisibilityFor(this.game.published),
     });
 
     await this.emit({
@@ -734,6 +759,37 @@ export class InhouseSession {
       settings,
       timestamp: new Date().toISOString(),
     });
+  }
+
+  /**
+   * Keep the Dota lobby's visibility in step with whether the game is published.
+   *
+   * This is what makes the most common join path work at all: someone hears
+   * about the game, opens Dota and finds it in the in-game lobby browser
+   * without ever touching Discord. An unlisted lobby does not appear there, so
+   * a published game that is still Unlisted is effectively invisible to
+   * everyone the host didn't personally message.
+   *
+   * Reconciled on a tick rather than only on `!publish`, because a game can be
+   * published from the Discord button or the website — neither of which runs in
+   * this process.
+   */
+  private async reconcileLobbyVisibility(): Promise<void> {
+    const desired = lobbyVisibilityFor(this.game.published);
+    if (desired === this.appliedVisibility) return;
+
+    try {
+      await this.dota.applyLobbySettings({ visibility: desired });
+      this.appliedVisibility = desired;
+      logger.info(
+        `Game ${this.game.id}: lobby is now ` +
+          `${desired === LOBBY_VISIBILITY.public ? 'PUBLIC (listed in the lobby browser)' : 'UNLISTED'}`
+      );
+    } catch (error) {
+      // Retried on the next tick — a failure here means people can't find the
+      // lobby, so it must not be swallowed silently.
+      logger.error(`Failed to set lobby visibility for game ${this.game.id}`, error);
+    }
   }
 
   /**
@@ -780,6 +836,10 @@ export class InhouseSession {
         gamesPublished: player.gamesPublished + 1,
       });
     }
+
+    // Make it findable in the in-game lobby browser right away rather than
+    // waiting for the next tick — the ping goes out now.
+    await this.reconcileLobbyVisibility();
 
     await this.emit({
       type: 'inhouse_game_published',

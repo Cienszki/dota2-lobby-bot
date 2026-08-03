@@ -14,7 +14,14 @@
 import type { Firestore } from 'firebase-admin/firestore';
 import type { DotaClient } from './dota-client.js';
 import type { EventBridge } from './event-emitter.js';
-import { InhouseStore, ingestMatchResult, logger, resolveSettings } from '@dota2inhouse/core';
+import {
+  InhouseStore,
+  LOBBY_VISIBILITY,
+  ingestMatchResult,
+  lobbyVisibilityFor,
+  logger,
+  resolveSettings,
+} from '@dota2inhouse/core';
 import { InhouseSession } from './inhouse/session.js';
 
 interface BotCommand {
@@ -205,7 +212,8 @@ export class CommandHandler {
           password: command.lobbyPassword as string,
           gameMode: resolved.gameMode,
           serverRegion: resolved.serverRegion,
-          visibility: resolved.visibility,
+          // Tournament lobbies are invite-only: never discoverable.
+          visibility: LOBBY_VISIBILITY.unlisted,
           dotaTvDelay: resolved.dotaTvDelay,
           // Session-level seriesType (from match format) overrides global config
           seriesType: (command.seriesTypeOverride as number) ?? (settings.seriesType as number) ?? 0,
@@ -372,7 +380,8 @@ export class CommandHandler {
       password: lobbyPassword,
       gameMode: settings.gameMode,
       serverRegion: settings.serverRegion,
-      visibility: settings.visibility,
+      // Unlisted until published, so only people the host tells can find it.
+      visibility: lobbyVisibilityFor(game.published),
       dotaTvDelay: settings.dotaTvDelay,
       seriesType: 0,
       leagueId: settings.leagueId || undefined,

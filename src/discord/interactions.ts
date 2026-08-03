@@ -20,6 +20,7 @@ import type { GameService } from './game-service.js';
 import type { SurfaceManager } from './surfaces.js';
 import type { DiscordConfig } from './config.js';
 import { ACTIONS, customId, parseCustomId, renderLinkOffer } from './render.js';
+import { LINK_CONFIRM, LINK_REJECT, type LinkingService } from './linking.js';
 import { LOBBY_CAPACITY, logger } from '@dota2inhouse/core';
 
 /** Ephemeral reply helper — these are all "only you can see this". */
@@ -32,7 +33,8 @@ export class InteractionRouter {
   constructor(
     private games: GameService,
     private surfaces: SurfaceManager,
-    private config: DiscordConfig
+    private config: DiscordConfig,
+    private linking: LinkingService
   ) {}
 
   async handle(interaction: Interaction): Promise<void> {
@@ -286,6 +288,23 @@ export class InteractionRouter {
 
     const parsed = parseCustomId(interaction.customId);
     if (!parsed) return;
+
+    // The link buttons reuse the third segment for a Steam ID rather than a
+    // game ID — they are answered in a DM, where there is no game context.
+    if (parsed.action === LINK_CONFIRM) {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const message = await this.linking.confirmLink(
+        interaction.user.id,
+        interaction.user.displayName || interaction.user.username,
+        parsed.gameId
+      );
+      await interaction.editReply({ content: message });
+      return;
+    }
+    if (parsed.action === LINK_REJECT) {
+      await interaction.reply(priv('No problem — nothing was linked.'));
+      return;
+    }
 
     switch (parsed.action) {
       case ACTIONS.join:

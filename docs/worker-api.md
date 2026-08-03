@@ -109,6 +109,7 @@ All carry `gameId` and `timestamp`.
 | `inhouse_settings_changed` | `settings` | Re-render |
 | `inhouse_host_transferred` | `toSteamId32`, `toDiscordId` | Move the host panel |
 | `inhouse_report_filed` | reporter + subject + `reason` | Post to the admin channel |
+| `inhouse_link_requested` | `steamId32`, `playerName`, `discordQuery` | Resolve the Discord user and DM them a confirmation |
 | `inhouse_ban_created` | `moderationId`, `subjectSteamId32`, `subjectDiscordId`, `identityGap`, `durationDays` | Remove the Discord role, notify |
 | `inhouse_ban_enforced` | `steamId32`, `moderationId`, `reason` | Log |
 | `inhouse_game_expired` | `idleMinutes` | DM the host, finalize surfaces |
@@ -130,7 +131,7 @@ commands.
 
 | Tier | Commands |
 |---|---|
-| Everyone | `!status` `!start` `!cancel` `!link` `!stats` `!report` `!help` `!roll` `!coin` `!captains` `!wisdom` `!record` `!lastgame` |
+| Everyone | `!status` `!start` `!cancel` `!link [discord name]` `!stats` `!report` `!help` `!roll` `!coin` `!captains` `!wisdom` `!record` `!lastgame` |
 | Initiator | `!publish` `!settings` `!lock` `!unlock` `!host` `!mode` `!region` `!delay` `!immortal` `!firstpick` |
 | Admin | `!kick` `!ban` `!start force` |
 

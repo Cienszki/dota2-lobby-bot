@@ -38,6 +38,7 @@ import { loadConfig } from './config.js';
 import { GameService } from './game-service.js';
 import { SurfaceManager } from './surfaces.js';
 import { DiscordModeration } from './moderation.js';
+import { LinkingService } from './linking.js';
 import { InteractionRouter } from './interactions.js';
 import { InhouseWatcher } from './watcher.js';
 import { Scheduler } from './scheduler.js';
@@ -62,8 +63,9 @@ async function main(): Promise<void> {
   const store = games.data;
   const surfaces = new SurfaceManager(client, store, config);
   const moderation = new DiscordModeration(client, store, config, surfaces);
-  const router = new InteractionRouter(games, surfaces, config);
-  const watcher = new InhouseWatcher(db, games, surfaces, moderation);
+  const linking = new LinkingService(client, store, config, surfaces);
+  const router = new InteractionRouter(games, surfaces, config, linking);
+  const watcher = new InhouseWatcher(db, games, surfaces, moderation, linking);
   const scheduler = new Scheduler(db, games, surfaces);
 
   client.on(Events.InteractionCreate, (interaction) => {

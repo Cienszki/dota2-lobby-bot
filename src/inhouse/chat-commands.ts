@@ -66,6 +66,19 @@ export interface CommandHooks {
   /** Generate (or re-use) a one-time link code for this Steam ID. */
   issueLinkCode: (steamId32: string, playerName: string) => Promise<string>;
 
+  /**
+   * Ask a Discord user to confirm linking this Steam account to theirs.
+   *
+   * Resolution and the confirmation DM happen in the Discord gateway — the
+   * worker has no Discord connection — so this only queues the request and
+   * returns the line to print in lobby chat.
+   */
+  requestDiscordLink: (
+    steamId32: string,
+    playerName: string,
+    discordQuery: string
+  ) => Promise<{ message: string }>;
+
   /** Route a player report to admins. Does nothing else, by design. */
   fileReport: (input: {
     reporterSteamId32: string;
@@ -230,7 +243,7 @@ export class LobbyCommandRouter {
     this.add('status', { tier: 'everyone', help: '!status', handler: (c) => this.status(c) });
     this.add('start', { tier: 'everyone', help: '!start', handler: (c) => this.start(c) });
     this.add('cancel', { tier: 'everyone', help: '!cancel', handler: (c) => this.cancel(c) });
-    this.add('link', { tier: 'everyone', help: '!link', handler: (c) => this.link(c) });
+    this.add('link', { tier: 'everyone', help: '!link [discord name]', handler: (c) => this.link(c) });
     this.add('stats', { tier: 'everyone', help: '!stats', handler: (c) => this.stats(c) });
     this.add('report', { tier: 'everyone', help: '!report <name>', handler: (c) => this.report(c) });
     this.add('help', { tier: 'everyone', help: '!help', handler: (c) => this.help(c) });
@@ -317,11 +330,33 @@ export class LobbyCommandRouter {
     if (stopped) await this.hooks.reply(`Start aborted by ${ctx.playerName}.`);
   }
 
+  /**
+   * Connect a Steam account to a Discord one, from inside the lobby.
+   *
+   * Catches people at the moment they're already sitting in a lobby thinking
+   * about inhouses, which beats asking during onboarding (§3). Two forms,
+   * because most players never touch Discord or the website at all:
+   *
+   *   !link                  → one-time code to type on the website
+   *   !link <discord name>   → a confirmation DM to that Discord user
+   *
+   * The named form is the easy one and the one people will actually use. It is
+   * safe because it is **claim, not assignment**: typing someone's name only
+   * asks them, and nothing happens until they press Confirm in their own DMs.
+   * Without that, `!link <victim>` would let anyone attach their Steam account
+   * to somebody else's profile and inherit their history.
+   */
   private async link(ctx: CommandContext): Promise<void> {
-    // Catches people at the moment they're already sitting in a lobby thinking
-    // about inhouses, which beats asking during onboarding (§3).
+    if (ctx.rest) {
+      const outcome = await this.hooks.requestDiscordLink(ctx.steamId32, ctx.playerName, ctx.rest);
+      await this.hooks.reply(outcome.message);
+      return;
+    }
+
     const code = await this.hooks.issueLinkCode(ctx.steamId32, ctx.playerName);
-    await this.hooks.reply(`${ctx.playerName}: go to ${this.hooks.siteUrl}/link and enter ${code}`);
+    await this.hooks.reply(
+      `${ctx.playerName}: type !link <your discord name>, or go to ${this.hooks.siteUrl}/link and enter ${code}`
+    );
   }
 
   private async stats(ctx: CommandContext): Promise<void> {

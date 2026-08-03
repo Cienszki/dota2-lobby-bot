@@ -19,6 +19,7 @@ import type { Firestore } from 'firebase-admin/firestore';
 import type { GameService } from './game-service.js';
 import type { SurfaceManager } from './surfaces.js';
 import type { DiscordModeration } from './moderation.js';
+import type { LinkingService } from './linking.js';
 import { isTerminal, logger } from '@dota2inhouse/core';
 import type { InhouseGame, ModerationRecord } from '@dota2inhouse/core';
 import { renderPublishNudge } from './render.js';
@@ -35,7 +36,8 @@ export class InhouseWatcher {
     private db: Firestore,
     private games: GameService,
     private surfaces: SurfaceManager,
-    private moderation: DiscordModeration
+    private moderation: DiscordModeration,
+    private linking: LinkingService
   ) {}
 
   start(): void {
@@ -161,6 +163,14 @@ export class InhouseWatcher {
           subjectName: String(event.subjectName ?? 'unknown'),
           subjectSteamId32: (event.subjectSteamId32 as string | null) ?? null,
           reason: String(event.reason ?? 'No reason given'),
+        });
+
+      case 'inhouse_link_requested':
+        return this.linking.requestLink({
+          steamId32: String(event.steamId32 ?? ''),
+          playerName: String(event.playerName ?? 'A player'),
+          discordQuery: String(event.discordQuery ?? ''),
+          gameId,
         });
 
       case 'inhouse_ban_created':

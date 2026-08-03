@@ -113,8 +113,6 @@ export interface InhouseSettings {
   allowSpectators?: boolean;
   /** 0 = unlimited, 1 = limited, 2 = disabled */
   pauseSetting?: number;
-  /** 0 = public, 1 = friends, 2 = unlisted */
-  visibility?: number;
 
   // ── Inhouse policy ──
   /** Seconds a reserved slot is held for a linked player (§7.1). */
