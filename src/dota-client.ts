@@ -36,6 +36,12 @@ Dota2._lobbyOptions.selection_priority_rules = 'number';
 Dota2._lobbyOptions.visibility = 'number';   // without this every lobby is created public
 Dota2._lobbyOptions.intro_mode = 'boolean';
 Dota2._lobbyOptions.lan = 'boolean';
+// Immortal Draft. Valve's internal name for it is *Player Draft*, which is why
+// grepping the protobufs for "immortal" turns up nothing. Field 53 is not in the
+// schema bundled with dota2@6.2.0 at all — `scripts/patch-dota2-protos.mjs` adds
+// it from postinstall, so this whitelist entry is the second of two things that
+// must both be true for the flag to reach the GC.
+Dota2._lobbyOptions.do_player_draft = 'boolean';
 
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -84,6 +90,14 @@ export interface LobbyCreateOptions {
    * 1 = Automatic (GC picks randomly, no player interaction) — default
    */
   selectionPriorityRules?: number;
+  /**
+   * Immortal Draft: with ten players the GC picks two captains at random and
+   * they draft their teams. Sent as `do_player_draft` — Valve's internal name.
+   *
+   * Requires the postinstall proto patch; without it the field does not exist in
+   * the bundled schema and is dropped silently on the way to the GC.
+   */
+  immortalDraft?: boolean;
 }
 
 export interface LobbyPlayerInfo {
@@ -325,6 +339,9 @@ export class DotaClient extends EventEmitter {
         // 0=Manual (no coin toss, START GAME) — single launchPracticeLobby() call.
         // 1=Automatic (coin toss, START PICK/SIDE SELECTION) — two-phase launch.
         selection_priority_rules: options.selectionPriorityRules ?? 1,
+        // Immortal Draft (Valve: "player draft"). Confirm it actually took by
+        // reading `is_player_draft` back off the resulting match.
+        do_player_draft: options.immortalDraft ?? false,
       };
 
       if (options.radiantSeriesWins !== undefined) {
@@ -573,6 +590,10 @@ export class DotaClient extends EventEmitter {
       pause_setting: partial.pauseSetting ?? lobby.pause_setting,
       selection_priority_rules:
         partial.selectionPriorityRules ?? lobby.selection_priority_rules,
+      // Merged like everything else here: the GC replaces the whole details
+      // message, so omitting this would quietly turn Immortal Draft back off on
+      // any unrelated `!mode` or `!region` change.
+      do_player_draft: partial.immortalDraft ?? lobby.do_player_draft ?? false,
     };
     if (partial.leagueId ?? lobby.leagueid) {
       options.leagueid = partial.leagueId ?? lobby.leagueid;

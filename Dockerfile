@@ -17,6 +17,10 @@ WORKDIR /app
 # `@dota2inhouse/core` workspace link and installs a broken tree.
 COPY package.json package-lock.json ./
 COPY packages/core/package.json ./packages/core/
+# Needed before `npm ci`, which runs it from postinstall: it adds the
+# `do_player_draft` field (Immortal Draft) missing from the protobuf schema
+# bundled with dota2@6.2.0. Without it the flag never reaches the GC.
+COPY scripts/ ./scripts/
 
 RUN npm ci --omit=dev
 

@@ -7,6 +7,7 @@
     "packages/*"
   ],
   "scripts": {
+    "postinstall": "node scripts/patch-dota2-protos.mjs",
     "start": "tsx src/index.ts",
     "manager": "tsx src/manager.ts",
     "discord": "tsx src/discord/gateway.ts",
