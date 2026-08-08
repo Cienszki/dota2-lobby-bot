@@ -70,13 +70,22 @@ which spawns one process per Steam account.
 
 ### Before the first inhouse
 
-1. Set `STEAM_API_KEY`. This is what resolves a finished match into the
-   attendance ledger; without it nothing downstream of a game gets written.
-2. Set `leagueId` in `inhouseConfig/global`, so matches are publicly
+1. Set `SITE_URL` to exactly the website's `NEXT_PUBLIC_SITE_URL`. www/non-www
+   drift breaks OAuth returns and sends players to a dead address.
+2. Set `INHOUSE_BOT_WEBHOOK_SECRET` to the same value the website holds, so the
+   worker can tell it a match finished. Without it results still land, but via
+   the website's 10–15 minute cron sweep rather than within seconds.
+3. Set `leagueId` in `inhouseConfig/global`, so matches are publicly
    retrievable and match pages have rosters.
-3. Populate `inhouseConfig/admins` with both Discord and Steam IDs. It fails
+4. Populate `inhouseConfig/admins` with both Discord and Steam IDs. It fails
    closed, so in-lobby `!kick` / `!ban` won't work until it exists.
-4. Create the composite indexes listed in the data model doc.
+5. Set `publishGateGames` to `0` while the community is new — nobody has three
+   games yet, and the host of a lobby is exempt but their guests are not.
+6. Create the composite indexes listed in the data model doc.
+
+`STEAM_API_KEY` and the OpenDota settings belong on the **website** now, not
+here: match ingestion moved there so one process owns the ledger and the
+counters. See [`docs/worker-api.md`](docs/worker-api.md).
 
 ## Architecture
 
