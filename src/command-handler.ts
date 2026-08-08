@@ -17,12 +17,12 @@ import type { EventBridge } from './event-emitter.js';
 import {
   InhouseStore,
   LOBBY_VISIBILITY,
-  ingestMatchResult,
   lobbyVisibilityFor,
   logger,
   resolveSettings,
 } from '@dota2inhouse/core';
 import { InhouseSession } from './inhouse/session.js';
+import { notifyMatchFinished } from './inhouse/match-webhook.js';
 
 interface BotCommand {
   type: string;
@@ -60,7 +60,13 @@ export class CommandHandler {
     private dotaClient: DotaClient,
     private pollIntervalMs: number = 2000,
     private eventBridge?: EventBridge,
-    private siteUrl: string = process.env.SITE_URL || 'https://dota2inhouse.pl'
+    private siteUrl: string = process.env.SITE_URL || 'https://dota2inhouse.pl',
+    /**
+     * Shared secret for the website's match-finished webhook. Null leaves the
+     * website's cron sweep as the only ingestion trigger, which is slower but
+     * still correct.
+     */
+    private webhookSecret: string | null = process.env.INHOUSE_BOT_WEBHOOK_SECRET || null
   ) {
     this.store = new InhouseStore(db);
   }
@@ -188,17 +194,31 @@ export class CommandHandler {
       }
 
       case 'ingest_match_result': {
-        // Eventually-consistent job, deliberately not awaited: OpenDota can lag
-        // by many minutes and the command queue must not block on it.
+        // Admin re-ingest of a match whose result never landed. The worker no
+        // longer resolves results itself (§4) — ingestion belongs to the
+        // website, so this records the match ID and re-pokes the webhook.
+        //
+        // Deliberately not awaited: the website may sit on a 202 while OpenDota
+        // catches up, and the command queue must not block on that.
         const gameId = command.gameId as string;
         const matchId = Number(command.dotaMatchId);
+        if (!gameId || !Number.isFinite(matchId) || matchId <= 0) {
+          throw new Error('ingest_match_result requires gameId and a numeric dotaMatchId');
+        }
+
         const game = await this.store.getGame(gameId);
         if (!game) throw new Error(`Unknown inhouse game ${gameId}`);
 
-        void ingestMatchResult(this.store, game, matchId).catch((error) => {
-          logger.error(`Match ingestion failed for game ${gameId}`, error);
+        await this.store.updateGame(gameId, { dotaMatchId: matchId });
+
+        void notifyMatchFinished(
+          { siteUrl: this.siteUrl, secret: this.webhookSecret },
+          { gameId, dotaMatchId: matchId }
+        ).catch((error) => {
+          logger.error(`Match webhook failed for game ${gameId}`, error);
         });
-        return { ingestionStarted: true, dotaMatchId: matchId };
+
+        return { handedOffToWebsite: true, dotaMatchId: matchId };
       }
 
       // ─── Tournament (unchanged behaviour) ────────────────────────────────
@@ -369,9 +389,41 @@ export class CommandHandler {
       );
     }
 
-    const lobbyName = (command.lobbyName as string) || `inhouse-${game.gameNumber}`;
+    // Immortal Draft and coin-flip selection priority are independent fields in
+    // the protobuf, but the client only offers the checkbox for some modes and
+    // the GC may reshape or reject a combination it dislikes. Nothing here can
+    // detect that, so log the pairing: `is_player_draft` on the resulting match
+    // is the ground truth for whether it actually took.
+    if (settings.immortalDraft) {
+      logger.info(
+        `Inhouse game ${gameId} requests Immortal Draft (do_player_draft) with ` +
+        `gameMode=${settings.gameMode}, selectionPriorityRules=${settings.selectionPriorityRules}. ` +
+        `Confirm it applied by checking is_player_draft on match.`
+      );
+    }
+
+    // The website assigns the lobby name and password before it enqueues this
+    // command, and shows them on the live board and in the join dialog. Whatever
+    // it chose wins.
+    //
+    // Getting this wrong is not a cosmetic bug: most players join by typing the
+    // name into Dota's in-game lobby browser, so a worker that generates its own
+    // name sends every one of them looking for a lobby that does not exist. Only
+    // generate when both the payload and the document are empty — which is the
+    // Discord path, and older queued commands that used the flat shape.
+    const lobby = (command.lobby as Record<string, unknown> | undefined) ?? {};
+
+    const lobbyName =
+      (lobby.name as string | null | undefined) ||
+      (command.lobbyName as string | null | undefined) || // legacy flat shape
+      game.lobbyName ||
+      `inhouse-${game.gameNumber}`;
+
     const lobbyPassword =
-      (command.lobbyPassword as string) || String(Math.floor(1000 + Math.random() * 9000));
+      (lobby.password as string | null | undefined) ||
+      (command.lobbyPassword as string | null | undefined) || // legacy flat shape
+      game.lobbyPassword ||
+      String(Math.floor(1000 + Math.random() * 9000));
 
     await this.store.transitionState(gameId, 'lobby_creating', { botAccountId: this.botAccountId });
 
@@ -390,6 +442,7 @@ export class CommandHandler {
       allowSpectators: settings.allowSpectators,
       pauseSetting: settings.pauseSetting,
       selectionPriorityRules: settings.selectionPriorityRules,
+      immortalDraft: settings.immortalDraft,
     });
 
     // No `setSessionTeams` call here, and that is the point: an inhouse lobby
@@ -397,11 +450,14 @@ export class CommandHandler {
     // anyone with the password can walk in. Bans are enforced separately, by
     // BanGuard, on a per-player basis.
 
+    // Write back only what the website doesn't already have. Re-writing the
+    // values it assigned is a no-op at best and a race at worst; writing a name
+    // we generated ourselves is what lets the site display the real one.
     await this.store.updateGame(gameId, {
       dotaLobbyId: this.dotaClient.lobbyId,
-      lobbyName,
-      lobbyPassword,
       botAccountId: this.botAccountId,
+      ...(game.lobbyName === lobbyName ? {} : { lobbyName }),
+      ...(game.lobbyPassword === lobbyPassword ? {} : { lobbyPassword }),
     });
     await this.store.transitionState(gameId, 'open');
 
@@ -414,6 +470,7 @@ export class CommandHandler {
       dotaClient: this.dotaClient,
       emit: (event) => this.emitEvent(event),
       siteUrl: this.siteUrl,
+      webhookSecret: this.webhookSecret,
       isAdmin: (steamId32) => this.store.isAdmin({ steamId32 }),
     });
     this.session.start();

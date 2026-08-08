@@ -176,6 +176,9 @@ export class InhouseWatcher {
       case 'inhouse_ban_created':
         return this.onBanCreated(String(event.moderationId ?? ''));
 
+      case 'inhouse_ban_lifted':
+        return this.onBanLifted(String(event.moderationId ?? ''));
+
       case 'inhouse_match_finished':
         return this.onMatchFinished(gameId);
 
@@ -256,6 +259,24 @@ export class InhouseWatcher {
     if (!snap.exists) return;
 
     await this.moderation.applyBan(snap.data() as ModerationRecord);
+  }
+
+  /**
+   * A ban was revoked — give the role back.
+   *
+   * The admin panel revokes the record and deletes both `inhouseBans` index
+   * entries, which is what actually lets the person join again. The Discord role
+   * is separate: without this the ban is lifted everywhere except the channels,
+   * so an unbanned member still can't see the community they were let back into,
+   * and nothing anywhere reports it as broken.
+   */
+  private async onBanLifted(moderationId: string): Promise<void> {
+    if (!moderationId) return;
+
+    const snap = await this.db.collection('inhouseModeration').doc(moderationId).get();
+    if (!snap.exists) return;
+
+    await this.moderation.liftBan(snap.data() as ModerationRecord);
   }
 
   /**

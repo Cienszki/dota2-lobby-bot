@@ -58,11 +58,17 @@ Stops the session, leaves the lobby. The caller releases the account lease.
 { "type": "ingest_match_result", "gameId": "abc123", "dotaMatchId": 8123456789 }
 ```
 
-Starts OpenDota ingestion. Returns immediately — ingestion is an
-eventually-consistent job with retries, not a synchronous call.
+Writes `dotaMatchId` to the game document and re-pokes the website's
+match-finished webhook. Returns immediately.
 
-Normally unnecessary: the session starts ingestion itself when the match
-launches. This exists for manual re-runs.
+**The worker no longer ingests results itself.** The website owns ingestion —
+it resolves the match from OpenDota, writes the attendance ledger, bumps the
+player counters and requests the replay parse for the awards. Two halves writing
+the same ledger inflated every player's `gamesPlayed`, because the attendance
+rows are idempotent and the counters are not.
+
+Normally unnecessary: the session does this itself at match end. This exists for
+an admin re-run of a match whose result never landed.
 
 ### `invite_player`
 
@@ -122,6 +128,59 @@ always the host's call.
 
 ---
 
+## Host handover
+
+Opening a lobby from the website needs no account, so a game can arrive with
+`initiatorDiscordId: ''` and `initiatorSteamId32: null` — nobody named at all.
+Only the worker sees who is actually seated, in real time, so it owns keeping a
+host assigned.
+
+**Invariant:** while the lobby is open, the host is a player occupying a
+playing slot (`PLAYING_SIDES` — radiant, dire, unassigned, excluding the bot),
+or there is no host. Reconciled on every GC lobby update, gated to
+`open`/`ready` so a mid-match disconnect never strips a host from a launched
+game.
+
+| Trigger | Action |
+|---|---|
+| `initiatorSteamId32` is null — no confirmed Steam identity on file, whether that's an anonymous website open or a Discord-created game whose host never linked Steam — and a player takes a playing slot | That player becomes host, replacing whatever placeholder was there |
+| The host leaves the playing set — leaves the lobby, or moves to spectator | Reassign to the longest-seated eligible player (earliest `joinedAt`) |
+| Host leaves and nobody else is eligible | Host goes vacant (`initiatorSteamId32: null`, `initiatorDiscordId: ''`, `initiatorName: 'Gość'`) |
+
+**`initiatorSteamId32 === null` is the one signal that matters — not whether
+`initiatorDiscordId` happens to be set.** A Discord user who creates a lobby
+without linking Steam gets exactly the same treatment as an anonymous website
+open: nothing to check presence against, so the first person who actually sits
+down claims the host role outright, Discord name and all. Until someone does,
+nothing is written — the creator's placeholder name sticks around rather than
+being prematurely blanked to `Gość`, since there's no eligible replacement yet.
+
+A side swap (radiant ↔ dire) is never a vacancy — the host keeps the role. A
+manual `!host` wins outright and is subject to the same rule once *that*
+player leaves. A reconnecting former host does not get the role back —
+whoever holds it keeps it.
+
+**One remaining exception:** a host with a real `initiatorSteamId32` on file
+(they created it, or a previous handover assigned them) who simply hasn't
+walked into the Dota lobby yet — the first GC snapshot can show only the
+bot — is not treated as a departure. Only someone who has actually been seen
+on a playing slot and then stopped counts as having left. This is what stops
+an ordinary Discord-created game from losing its host before they've even
+joined.
+
+On every reassignment: `inhouseGames/{id}` gets `initiatorSteamId32`,
+`initiatorDiscordId`, `initiatorName`, `updatedAt`; `inhouse_host_transferred`
+fires as usual. A chat announcement (`"{name} jest teraz hostem tego lobby.
+Wpisz !help, aby zobaczyć komendy."`) fires 5 seconds later, so it lands after
+the join chatter rather than inside it — cancelled and rescheduled on every
+new assignment, so a rapid join/leave/join can't spam the lobby, and it
+re-checks it's still accurate before sending.
+
+Implementation: `reconcileHost` / `assignHost` / `vacateHost` in
+[`src/inhouse/session.ts`](../src/inhouse/session.ts).
+
+---
+
 ## Lobby chat commands
 
 Handled entirely inside the worker by `LobbyCommandRouter`. Messages that match a
@@ -155,12 +214,34 @@ Two reasons, and either alone would be sufficient:
 So players pick their own sides in the lobby, and `!start` requires a 5/5 split
 before it will launch (`!start force` bypasses it, admins only).
 
-**Immortal Draft is the intended mechanism and is not wired up.**
-`settings.immortalDraft` is stored, shown by `!settings` and settable with
-`!immortal on`, but it never reaches the GC: the protobuf schema bundled with
-`dota2@6.2.0` has no field for it. Verified — no `immortal` anywhere in the
-shipped `.proto` files, and `CMsgPracticeLobbySetDetails` has no matching field.
-Enabling it requires an updated schema and verification against a live GC.
+**Immortal Draft is now wired up, and needs confirming against a live GC.**
+
+It looked unimplementable for a long time because searching the protobufs for
+"immortal" finds nothing: Valve's internal name for the feature is **player
+draft**. The field is `optional bool do_player_draft = 53` on
+`CMsgPracticeLobbySetDetails`, and the schema bundled with `dota2@6.2.0` stops at
+field 49 — so it was being dropped twice over, once by the missing schema field
+and once by the option whitelist below.
+
+Both are fixed: `scripts/patch-dota2-protos.mjs` adds the field from
+`postinstall` (idempotent, and wire-compatible since protobuf ignores unknown
+fields), and `dota-client.ts` whitelists `do_player_draft`.
+
+**Still unverified:** whether Immortal Draft and coin-flip selection priority
+(`selection_priority_rules = 1`) can be set together. The protobufs encode no
+such rule — they are independent fields — so if the constraint is real it lives
+in the GC or the client UI. Worth one experiment, reading `is_player_draft` back
+off the resulting match each time:
+
+1. `do_player_draft = true`, `selection_priority_rules = 0` (manual)
+2. `do_player_draft = true`, `selection_priority_rules = 1` (coin flip)
+
+The worker logs the pairing at lobby creation so the combination under test is
+always in the logs. `game_mode` is worth varying too — the client only offers
+the checkbox for some modes.
+
+Until it is confirmed, players seating themselves remains the fallback, and
+`!start` still requires a 5/5 split (`!start force` bypasses it, admins only).
 
 ### A related trap: silently dropped lobby options
 
@@ -169,7 +250,7 @@ node-dota2 filters lobby options through a hard-coded whitelist
 error, no warning. Several fields that exist in `CMsgPracticeLobbySetDetails`
 are missing from that whitelist and must be patched in at startup, which
 `dota-client.ts` now does for `selection_priority_rules`, `visibility`,
-`intro_mode` and `lan`.
+`intro_mode`, `lan` and `do_player_draft`.
 
 `visibility` was being dropped before this was found, meaning every lobby was
 created public rather than unlisted. If you add a lobby option and it appears to

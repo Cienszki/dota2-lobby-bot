@@ -5,7 +5,7 @@ import type { Firestore } from 'firebase-admin/firestore';
 import type { DotaClient, LobbyPlayerInfo, LobbyChatMessage, TeamSlotValidation } from './dota-client.js';
 import type { InhouseSession } from './inhouse/session.js';
 import { LateTimer, type LateTimerConfig } from './late-timer.js';
-import { logger } from '@dota2inhouse/core';
+import { logger, renewLease } from '@dota2inhouse/core';
 
 interface CustomBotCommand {
   trigger: string;
@@ -446,6 +446,39 @@ export class EventBridge {
       });
     } catch {
       // Heartbeat failure is non-fatal
+    }
+
+    await this.renewInhouseLease();
+  }
+
+  /**
+   * Keep this worker's Steam account lease alive while it is holding a lobby.
+   *
+   * The website leases the account and sets `leaseHeartbeatAt` once; renewing it
+   * is the worker's job, because the worker is the only process that knows the
+   * lobby is still up. A lease whose heartbeat is older than `LEASE_TIMEOUT_MS`
+   * (3 minutes) is treated as a crashed worker and may be claimed by another
+   * game — so without this, every lobby that stays open longer than three
+   * minutes, which is all of them, becomes eligible to have its account taken
+   * out from under it mid-game.
+   *
+   * Only renewed while an inhouse session is actually attached: a worker sitting
+   * idle must let its lease lapse, otherwise a stale claim from a crashed lobby
+   * would keep an account out of the pool forever.
+   */
+  private async renewInhouseLease(): Promise<void> {
+    const gameId = this.inhouseSession?.gameId;
+    if (!gameId) return;
+
+    try {
+      await renewLease(this.db, this.botAccountId, gameId);
+    } catch (error) {
+      // Non-fatal on its own — one missed renewal is well inside the timeout —
+      // but a run of them means the account is about to be reclaimed while the
+      // lobby is still live, so it must not be swallowed.
+      logger.warn(
+        `Failed to renew lease on bot account ${this.botAccountId} for game ${gameId}: ${String(error)}`
+      );
     }
   }
 

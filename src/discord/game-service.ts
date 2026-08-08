@@ -53,6 +53,26 @@ export class GameService {
 
     const player = await this.store.getPlayer(input.discordId);
     const defaults = await this.store.getAdminDefaults();
+    const lobbyConfig = await this.store.getLobbyConfig();
+
+    // The same cap the website applies. Enforcing it in only one place would
+    // make it bypassable by starting the game from Discord instead of the site,
+    // which is not a cap at all.
+    //
+    // Only *published* lobbies count. A host quietly filling a private game
+    // isn't competing for the same players, so it must never block anyone.
+    // Scheduled games don't count either — they hold no account and are not
+    // recruiting yet.
+    const recruiting = await this.store.listPublishedOpenGames();
+    if (recruiting.length >= lobbyConfig.maxOpenLobbies) {
+      return {
+        ok: false,
+        reason:
+          `There are already ${recruiting.length} inhouses filling up. ` +
+          `Join one of those instead — a third lobby splits the same players three ways ` +
+          `and none of them reach ten.`,
+      };
+    }
 
     const game = await this.store.createGame({
       initiatorDiscordId: input.discordId,
@@ -62,6 +82,14 @@ export class GameService {
       scheduledFor: input.scheduledFor ?? null,
       newcomerFriendly: input.newcomerFriendly ?? false,
     });
+
+    // One shared password for every lobby, whichever surface opened it, so a
+    // regular can type the same thing every night. The worker only generates one
+    // when this is still null.
+    if (lobbyConfig.password) {
+      await this.store.updateGame(game.id, { lobbyPassword: lobbyConfig.password });
+      game.lobbyPassword = lobbyConfig.password;
+    }
 
     // A scheduled game doesn't hold a Steam account until it's nearly time —
     // the pool is sized for concurrent open lobbies, and a lobby opened four
@@ -212,7 +240,14 @@ export class GameService {
     const player = await this.store.getPlayer(byDiscordId);
     const gate = game.settings.publishGateGames;
 
-    if (!isAdmin && gate > 0 && (player?.gamesPlayed ?? 0) < gate) {
+    // The host of a lobby is never gated out of publishing their own lobby —
+    // the gate is there to stop a stranger pinging the server, and a first-time
+    // host who cannot open their own game up has a lobby that silently refuses
+    // to go public. Matches the lobby-chat `!publish` path and the website,
+    // which publishes on the host's behalf at creation for anyone.
+    const isHost = game.initiatorDiscordId === byDiscordId;
+
+    if (!isAdmin && !isHost && gate > 0 && (player?.gamesPlayed ?? 0) < gate) {
       return {
         ok: false,
         message: `You need ${gate} inhouse games before you can publish (you have ${player?.gamesPlayed ?? 0}).`,

@@ -8,16 +8,19 @@
 //   - routing lobby chat commands (§7.3)
 //   - the abortable pre-launch countdown (§7.2)
 //   - reservation expiry, waitlist promotion, idle expiry, publish nudge (§6, §9)
+//   - host handover: assigning and reassigning the initiator as players come
+//     and go, for lobbies that can now arrive with nobody named at all (§8a)
 //
 // It deliberately does NOT render anything. Discord surfaces are driven by the
 // gateway process watching Firestore, so publishing from lobby chat, a button,
 // or the website all converge on the same state change.
 
 import type { DotaClient, LobbyChatMessage, LobbyPlayerInfo } from '../dota-client.js';
-import { InhouseStore, LOBBY_CAPACITY, LOBBY_VISIBILITY, lobbyVisibilityFor, ingestMatchResult, issueLinkCode, logger } from '@dota2inhouse/core';
-import type { InhouseGame, ResolvedSettings, TeamSide } from '@dota2inhouse/core';
+import { InhouseStore, LOBBY_CAPACITY, LOBBY_VISIBILITY, PLAYING_SIDES, lobbyVisibilityFor, issueLinkCode, logger } from '@dota2inhouse/core';
+import type { InhouseGame, Membership, ResolvedSettings, TeamSide } from '@dota2inhouse/core';
 import { BanGuard } from './ban-guard.js';
 import { LobbyCommandRouter, type CommandHooks } from './chat-commands.js';
+import { notifyMatchFinished } from './match-webhook.js';
 
 export type EmitEvent = (event: Record<string, unknown>) => Promise<void>;
 
@@ -27,6 +30,11 @@ export interface SessionDeps {
   emit: EmitEvent;
   /** Public site URL, used in `!link` instructions and match links. */
   siteUrl: string;
+  /**
+   * Shared secret for the website's match-finished webhook. Null disables the
+   * fast path; the website's cron sweep still ingests from `dotaMatchId`.
+   */
+  webhookSecret: string | null;
   /** Steam32 IDs with admin powers. Refreshed from Firestore by the caller. */
   isAdmin: (steamId32: string) => Promise<boolean>;
 }
@@ -48,6 +56,9 @@ export class InhouseSession {
   private countdownTicks: ReturnType<typeof setTimeout>[] = [];
   private launching = false;
   private stopped = false;
+
+  /** Pending "you are now host" chat message — one per game, see §8a below. */
+  private hostAnnounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Guards against two overlapping member syncs interleaving their writes. */
   private syncing = false;
@@ -103,6 +114,7 @@ export class InhouseSession {
     if (this.ticker) clearInterval(this.ticker);
     this.ticker = null;
     this.clearCountdown();
+    this.clearHostAnnounce();
     this.banGuard.reset();
     this.router.reset();
     logger.info(`InhouseSession stopped for game ${this.game.id}`);
@@ -187,6 +199,7 @@ export class InhouseSession {
         await this.backfillOpenSlots();
       }
 
+      await this.reconcileHost();
       await this.publishSlotState();
     } catch (error) {
       logger.error(`Lobby sync failed for game ${this.game.id}`, error);
@@ -243,7 +256,7 @@ export class InhouseSession {
     }
 
     await this.refresh();
-    logger.info(`Match ${matchId} ended for game ${this.game.id} — resolving result`);
+    logger.info(`Match ${matchId} ended for game ${this.game.id} — handing off to the website`);
 
     await this.emit({
       type: 'inhouse_match_ended',
@@ -252,37 +265,43 @@ export class InhouseSession {
       timestamp: new Date().toISOString(),
     });
 
-    this.startIngestion(Number(matchId));
+    await this.handOffResult(Number(matchId));
   }
 
   /**
-   * Resolve the result and write the ledger.
+   * Record the match ID and ask the website to ingest it.
    *
-   * Deliberately fire-and-forget: nothing in the lobby flow may block on an
-   * external API. The Steam Web API usually answers within a minute or two of
-   * the match ending, and the silly awards are chased separately from OpenDota
-   * afterwards.
+   * The worker no longer resolves results itself. Two halves writing the same
+   * ledger inflated every player's `gamesPlayed`, because the attendance rows
+   * are idempotent but the counters are not — so ingestion now happens in
+   * exactly one place, on the website, from OpenDota.
+   *
+   * Order matters. `dotaMatchId` is written and awaited first because it is the
+   * durable contract: the website sweeps for games carrying a match ID with no
+   * match record, so once that field lands the result cannot be lost. The
+   * webhook only decides whether it happens in seconds or within the hour, so
+   * it is fire-and-forget and its failure is never fatal.
+   *
+   * `state` is deliberately left at `in_progress` — the website sets `finished`
+   * once the result is actually in hand, and a game marked finished with no
+   * result is worse than one that is briefly still in progress.
    */
-  private startIngestion(matchId: number): void {
-    void ingestMatchResult(this.store, this.game, matchId)
-      .then(async (result) => {
-        if (!result) return;
-        await this.emit({
-          type: 'inhouse_match_finished',
-          gameId: this.game.id,
-          dotaMatchId: result.matchId,
-          radiantWin: result.radiantWin,
-          durationSeconds: result.durationSeconds,
-          awards: result.awards,
-          abandoners: result.abandoners,
-          attendanceCount: result.attendance.length,
-          parsed: result.parsed,
-          timestamp: new Date().toISOString(),
-        });
-      })
-      .catch((error) => {
-        logger.error(`Ingestion failed for game ${this.game.id}`, error);
-      })
+  private async handOffResult(matchId: number): Promise<void> {
+    try {
+      await this.store.updateGame(this.game.id, { dotaMatchId: matchId });
+    } catch (error) {
+      logger.error(
+        `Could not write dotaMatchId ${matchId} for game ${this.game.id} — the website ` +
+          `has no way to find this match now`,
+        error
+      );
+    }
+
+    void notifyMatchFinished(
+      { siteUrl: this.deps.siteUrl, secret: this.deps.webhookSecret },
+      { gameId: this.game.id, dotaMatchId: matchId }
+    )
+      .catch((error) => logger.error(`Match webhook failed for game ${this.game.id}`, error))
       .finally(() => this.stop());
   }
 
@@ -296,8 +315,20 @@ export class InhouseSession {
    * (§7.1).
    */
   private async publishSlotState(): Promise<void> {
-    const slots = await this.store.getSlots(this.game.id);
+    // Read both sub-collections here rather than calling `getSlots`, because the
+    // membership rows themselves are needed for the render fingerprint below.
+    const [members, reservations] = await Promise.all([
+      this.store.listMemberships(this.game.id, true),
+      this.store.listActiveReservations(this.game.id),
+    ]);
+    const slots = InhouseStore.computeSlots(members, reservations);
 
+    // `computeSlots` guarantees the two lists are disjoint — a reservation stops
+    // counting the moment its owner walks in, matched on Steam ID *and* on the
+    // person behind it — and that `committed` is exactly their sum. Both halves
+    // paint a ten-segment ring from this (red per player present, amber per held
+    // slot), so any change that lets them overlap makes the ring disagree with
+    // the number in its own middle.
     const snapshot = {
       inLobby: slots.inLobby,
       radiant: slots.radiant,
@@ -316,8 +347,21 @@ export class InhouseSession {
     // The GC re-sends the lobby on every trivial change (someone toggling ready,
     // a hero preview, a spectator arriving). Writing unconditionally would mean
     // a Firestore write and a Discord re-render per event, so compare first and
-    // write only when the slot picture a human would see has actually moved.
-    const fingerprint = JSON.stringify(snapshot);
+    // write only when the picture a human would see has actually moved.
+    //
+    // The fingerprint deliberately covers more than the snapshot. The website
+    // re-reads `memberships` only when the *game document* changes, and it
+    // renders each card's player list from those rows — so a name that resolved
+    // late, or a persona the GC corrected, has to touch this document or the
+    // visible roster silently goes stale. Fingerprinting the snapshot alone
+    // misses exactly those, because the snapshot only carries Steam IDs.
+    const fingerprint = JSON.stringify({
+      ...snapshot,
+      roster: members
+        .map((m) => [m.steamId32, m.side, m.displayName ?? '', m.playerName ?? ''].join(''))
+        .sort(),
+    });
+
     if (fingerprint !== this.lastSlotFingerprint) {
       this.lastSlotFingerprint = fingerprint;
       await this.store.updateGame(this.game.id, {
@@ -424,6 +468,136 @@ export class InhouseSession {
     }
   }
 
+  // ─── Host handover (§8a) ────────────────────────────────────────────────────
+  //
+  // Opening a lobby from the website needs no account, so a game can now arrive
+  // with `initiatorDiscordId: ''` and `initiatorSteamId32: null` — nobody at
+  // all. Only the worker can fix that: it is the one process that sees who is
+  // actually seated, in real time, from the GC.
+  //
+  // Invariant: while the lobby is open, the host is a player occupying a
+  // playing slot — or there is no host, because nobody does. Driven entirely by
+  // presence on a PLAYING_SIDES slot: a side swap keeps the host, leaving the
+  // slot (or the lobby) doesn't.
+  //
+  // The same rule applies whenever `initiatorSteamId32` is null, regardless of
+  // *why* — an anonymous website open and a Discord-created game whose host
+  // never linked Steam are the same case here: there is no Steam identity on
+  // file to call a host, so the first person to actually sit down claims it,
+  // and their identity (Steam ID, Discord ID if linked, name) simply replaces
+  // whatever placeholder was there. Nothing is reassigned FROM a Discord-only
+  // placeholder before someone is seated, though — with nobody eligible yet
+  // there's no write to make, so the creator's name sticks around until then.
+
+  /**
+   * Reassign or vacate the host after any change in who's seated.
+   *
+   * Only runs while still recruiting — matches the tick's own gate — so a
+   * disconnect mid-match doesn't strip a host from a game that already
+   * launched.
+   */
+  private async reconcileHost(): Promise<void> {
+    if (this.game.state !== 'open' && this.game.state !== 'ready') return;
+
+    const hostSteamId = this.game.initiatorSteamId32;
+
+    // All memberships, not just present ones: telling "left" apart from "hasn't
+    // joined yet" needs both. `leftAt === null` is the presence check — it's
+    // always toggled with the `present` flag the store writes, but only
+    // `leftAt` is on the public type.
+    const allMembers = await this.store.listMemberships(this.game.id, false);
+    const playing = allMembers.filter((m) => m.leftAt === null && PLAYING_SIDES.includes(m.side));
+
+    if (hostSteamId !== null) {
+      // Still seated — includes a side swap, which is never a vacancy.
+      if (playing.some((m) => m.steamId32 === hostSteamId)) return;
+
+      // A Discord-created game names its host before they've necessarily
+      // walked into the Dota lobby — the very first GC snapshot can show
+      // nobody but the bot. That is "hasn't arrived yet", not "left", and must
+      // not trigger a reassignment: only someone who has actually been seen on
+      // a playing slot and then stopped counts as a departure.
+      const everSeen = allMembers.some((m) => m.steamId32 === hostSteamId);
+      if (!everSeen) return;
+    }
+
+    // Longest-seated wins: deterministic (a retry lands on the same person),
+    // stable (doesn't reshuffle every time someone else leaves), and it's the
+    // player most invested in the lobby — the owner's own framing for why this
+    // beats a random pick.
+    const next = [...playing].sort((a, b) => Date.parse(a.joinedAt) - Date.parse(b.joinedAt))[0];
+
+    if (next) {
+      await this.assignHost(next);
+    } else if (hostSteamId !== null) {
+      // Reassignment was needed and nobody is eligible. Vacate rather than
+      // leave a stale host who has already left — their Discord session would
+      // otherwise keep Publish/Cancel controls for a lobby they're not even in.
+      await this.vacateHost();
+    }
+  }
+
+  private async assignHost(member: Membership): Promise<void> {
+    const name = member.displayName || member.playerName || `Player ${member.steamId32}`;
+    const nowIso = new Date().toISOString();
+
+    await this.store.updateGame(this.game.id, {
+      initiatorSteamId32: member.steamId32,
+      initiatorDiscordId: member.discordId ?? '',
+      initiatorName: name,
+      updatedAt: nowIso,
+    });
+    await this.refresh();
+
+    await this.emit({
+      type: 'inhouse_host_transferred',
+      gameId: this.game.id,
+      toSteamId32: member.steamId32,
+      toDiscordId: member.discordId,
+      timestamp: nowIso,
+    });
+
+    this.scheduleHostAnnounce(member.steamId32, name);
+  }
+
+  /** No eligible replacement. Clear the initiator rather than leave a stale one. */
+  private async vacateHost(): Promise<void> {
+    this.clearHostAnnounce();
+    await this.store.updateGame(this.game.id, {
+      initiatorSteamId32: null,
+      initiatorDiscordId: '',
+      initiatorName: 'Gość',
+      updatedAt: new Date().toISOString(),
+    });
+    await this.refresh();
+  }
+
+  /**
+   * Delay the "you are now host" line 5s past the assignment, so it lands after
+   * the burst of chatter a join produces, where it'll actually be read.
+   *
+   * One pending timer per game: a new assignment clears whatever was pending
+   * before scheduling its own, so a rapid join/leave/join can't spam the lobby.
+   * Firing re-checks against the live `initiatorSteamId32` and drops the
+   * message if this person isn't host anymore — cheap in-memory check, kept
+   * fresh by every write path in this class calling `refresh()`.
+   */
+  private scheduleHostAnnounce(steamId32: string, name: string): void {
+    this.clearHostAnnounce();
+    this.hostAnnounceTimer = setTimeout(() => {
+      this.hostAnnounceTimer = null;
+      if (this.game.initiatorSteamId32 !== steamId32) return; // superseded — drop it
+      void this.dota
+        .sendChatMessage(`${name} jest teraz hostem tego lobby. Wpisz !help, aby zobaczyć komendy.`)
+        .catch(() => undefined);
+    }, 5_000);
+  }
+
+  private clearHostAnnounce(): void {
+    if (this.hostAnnounceTimer) clearTimeout(this.hostAnnounceTimer);
+    this.hostAnnounceTimer = null;
+  }
+
   // ─── Housekeeping ticker ───────────────────────────────────────────────────
 
   private async tick(): Promise<void> {
@@ -434,6 +608,7 @@ export class InhouseSession {
       if (this.game.state !== 'open' && this.game.state !== 'ready') return;
 
       await this.reconcileLobbyVisibility();
+      await this.refreshUnresolvedIdentities();
       await this.expireReservations();
       await this.backfillOpenSlots();
       await this.checkPublishNudge();
@@ -441,6 +616,47 @@ export class InhouseSession {
     } catch (error) {
       logger.error(`Tick failed for game ${this.game.id}`, error);
     }
+  }
+
+  /**
+   * Attach a Discord identity to members who didn't have one when they walked in.
+   *
+   * Identity is resolved on first sight, but plenty of people link *during* the
+   * game they are already sitting in — `!link` in lobby chat is the most common
+   * path there is. Without this their card entry keeps the Steam persona they
+   * picked in 2013 for the rest of the night, which is the opposite of the point
+   * of preferring the server nickname.
+   *
+   * Only unresolved members are looked up, so this costs nothing once everyone
+   * present is known, and it runs on the 15s tick rather than on GC updates —
+   * the GC re-sends the lobby constantly and this must not become a query per
+   * player per event.
+   */
+  private async refreshUnresolvedIdentities(): Promise<void> {
+    const members = await this.store.listMemberships(this.game.id, true);
+    const unresolved = members.filter((m) => !m.discordId);
+    if (!unresolved.length) return;
+
+    let changed = false;
+
+    for (const member of unresolved) {
+      const owner = await this.store.findPlayerBySteamId(member.steamId32);
+      if (!owner) continue;
+
+      await this.store.upsertMembership(this.game.id, {
+        steamId32: member.steamId32,
+        side: member.side,
+        slot: member.slot,
+        playerName: member.playerName,
+        discordId: owner.discordId,
+        ...(owner.discordName ? { displayName: owner.discordName } : {}),
+      });
+      changed = true;
+    }
+
+    // Push the newly-resolved names out: the fingerprint covers membership
+    // identity, so this is what makes the roster re-render.
+    if (changed) await this.publishSlotState();
   }
 
   /** Drop lapsed reservations, tell the player, and free the slot. */
@@ -624,11 +840,20 @@ export class InhouseSession {
       },
 
       transferHost: async (toSteamId32, toName) => {
+        // A manual !host wins outright, and cancels whatever the automatic
+        // handover above had pending — it would otherwise announce a host who
+        // was just overridden.
+        this.clearHostAnnounce();
+
         const player = await this.store.findPlayerBySteamId(toSteamId32);
         await this.store.updateGame(this.game.id, {
           initiatorSteamId32: toSteamId32,
           initiatorName: toName,
-          ...(player ? { initiatorDiscordId: player.discordId } : {}),
+          // Always written, never spread-conditionally: handing off to an
+          // unlinked player must clear the OLD host's discordId too, or they
+          // keep Discord-side Publish/Cancel controls for a lobby they no
+          // longer run.
+          initiatorDiscordId: player?.discordId ?? '',
         });
         await this.refresh();
         await this.emit({
@@ -787,6 +1012,7 @@ export class InhouseSession {
       serverRegion: settings.serverRegion,
       dotaTvDelay: settings.dotaTvDelay,
       selectionPriorityRules: settings.selectionPriorityRules,
+      immortalDraft: settings.immortalDraft,
       leagueId: settings.leagueId || undefined,
       visibility: lobbyVisibilityFor(this.game.published),
     });
@@ -846,7 +1072,20 @@ export class InhouseSession {
     const player = await this.store.findPlayerBySteamId(bySteamId32);
     const gate = this.game.settings.publishGateGames;
 
-    if (gate > 0 && !(await this.deps.isAdmin(bySteamId32))) {
+    // The gate exists to stop a stranger who wandered into someone else's lobby
+    // from pinging the whole server. It was never meant to apply to the person
+    // whose lobby it is — a first-time host who cannot publish their own game
+    // has created a lobby that silently refuses to go public, which is the exact
+    // outcome the quiet-by-default flow depends on not happening.
+    //
+    // The website already publishes on the host's behalf at creation, for
+    // anyone, so this keeps the two paths honest: whoever opened the lobby can
+    // always open it up.
+    const isHost =
+      (this.game.initiatorSteamId32 !== null && this.game.initiatorSteamId32 === bySteamId32) ||
+      (player !== null && player.discordId === this.game.initiatorDiscordId);
+
+    if (gate > 0 && !isHost && !(await this.deps.isAdmin(bySteamId32))) {
       const gamesPlayed = player
         ? player.gamesPlayed
         : (await this.store.listAttendanceForSteamId(bySteamId32)).length;
