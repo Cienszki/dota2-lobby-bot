@@ -232,8 +232,12 @@ export class CommandHandler {
           password: command.lobbyPassword as string,
           gameMode: resolved.gameMode,
           serverRegion: resolved.serverRegion,
-          // Tournament lobbies are invite-only: never discoverable.
-          visibility: LOBBY_VISIBILITY.unlisted,
+          // Public, never unlisted — the community should be able to find and
+          // spectate a tournament match in Dota's lobby browser. This doesn't
+          // affect who can actually play: the roster is still locked down by
+          // the auto-kick guard (setSessionTeams) below, which rejects anyone
+          // not on the invited list regardless of lobby visibility.
+          visibility: LOBBY_VISIBILITY.public,
           dotaTvDelay: resolved.dotaTvDelay,
           // Session-level seriesType (from match format) overrides global config
           seriesType: (command.seriesTypeOverride as number) ?? (settings.seriesType as number) ?? 0,
